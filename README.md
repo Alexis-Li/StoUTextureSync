@@ -2,87 +2,77 @@
 
 [中文说明](README_CN.md)
 
-StoUTextureSync is a Substance 3D Painter plug-in project for updating existing
-Unreal Engine Texture assets from locally exported images.
+StoUTextureSync writes images exported by Substance 3D Painter to a local
+source directory. Unreal Editor's Auto Reimport updates existing Texture
+assets. You handle the first import and material connections.
 
 ## Availability
 
-The project is in prototyping. Version `0.0.0` contains empty Painter entry
-points; synchronization and the configuration panel are not implemented.
-There is no installable release yet.
+**For isolated testing only. No release is available.** Version `0.0.0`
+includes the [merged sync loop](https://github.com/Alexis-Li/StoUTextureSync/pull/14),
+a local JSON configuration, three sync controls and a status line. Configuration
+editing, output previews, project isolation and restoration are pending.
 
-Target environment: Windows, Painter 11.0 and the official Unreal Editor 5.7.4.
-Partial M0 prototype evidence exists for both hosts
-([record](docs/history/m0-host-validation.md)); the plug-in itself and
-production scenes remain unverified.
+The targets are Windows, Painter 11.0 and the official Unreal Editor 5.7.4.
+[Prototype measurements](prototypes/m0/README.md) used synthetic samples.
+[Plug-in acceptance](https://github.com/Alexis-Li/StoUTextureSync/issues/11)
+and the five-second goal from the last edit to a visible UE update remain unverified.
 
-## Planned workflow
+**Use a dedicated test directory and project copies.** Switching projects can
+reuse the previous destination and real-time setting. Default naming may change
+filename prefixes. Missing or damaged images can still yield a success status.
+Keep production source directories separate.
 
-1. Save the Painter project and select an installed export preset.
-2. Configure the source-image directory, UE project and intended UE content
-   folder; preview Texture Set bindings, filenames and output dimensions.
-3. Manually import the images into UE and connect the existing materials.
-4. Configure UE Auto Reimport for those source images, then check a manual sync.
-5. Enable real-time sync to export after drawing becomes idle. Immediate sync
-   handles pending changes; full sync re-exports all enabled bindings and
-   publishes the images that differ from their targets.
+## Test configuration
 
-Output defaults to 1K, with explicit 2K exceptions per Texture Set or body part.
-Painter body Tiles map to named parts exported as ordinary images for separate
-UE Texture assets. Clothing uses independent Texture Set naming. Automatic and
-manual sync use the same export quality and the selected Painter preset.
+1. Prepare a Painter test project, an installed PNG export preset and an empty
+   source directory. [Build and extract the test archive](#development).
+2. Create `.stou_texture_sync/m1a_config.json` under your home directory or set
+   `STOU_TEXTURE_SYNC_CONFIG` to a configuration file. Use a unique preset name,
+   an absolute directory with forward slashes and your Texture Set name.
 
-The design targets updates within five seconds after the last effective edit;
-actual delay and drawing interruptions require prototype measurement. Images
-may update one at a time. Source-path changes require checking UE associations.
-Reopening or switching projects restores configuration with real-time sync off.
+   ```json
+   {
+     "preset": "<installed preset name>",
+     "target_dir": "<absolute test directory>",
+     "texture_sets": { "Coat": {} }
+   }
+   ```
+
+   Enable the plug-in in Painter. Reload it after editing the file. If you see
+   “未配置” (unconfigured), check the file location and contents.
+3. Run **Full sync** to inspect the file count, images, dimensions and names. Import the
+   files into a test UE project or check existing Texture source associations.
+   Configure [directory monitoring](docs/adr/0002-route-a-auto-reimport.md#editor-settings).
+4. Verify the materials before enabling real-time sync. Disable the plug-in
+   before switching projects and check the next configuration.
+
+The example uses a clothing Texture Set. For a body, set `"mode": "body_part"`
+in its Texture Set entry and map each Tile number to a unique part name in
+`tile_parts`. Output defaults to 1K. Use `"size_log2": 11` for a 2K Texture Set
+or set individual overrides in `tile_size_log2`.
+
+## Sync and recovery
+
+- **实时同步** (Real-time sync) runs after drawing becomes idle. It defaults to off.
+- **立即同步** (Immediate sync) processes pending changes and leaves the switch as it is.
+- **完整同步** (Full sync) re-exports all enabled bindings and writes missing or different files.
+
+“文件已发布” (File published) confirms a source file write. Check the entire
+batch and the UE viewport separately. After partial publication, resolve the
+write error or file lock, run Full sync and check every expected file before
+resuming work. If the disk image is correct but UE still shows an older version,
+check the source association and monitoring settings and reimport manually in
+UE if necessary.
 
 ## Development
 
-Clone this repository on its own or initialize its submodule in the collection.
-This repository owns its Issues, PRs and releases. Read [AGENTS.md](AGENTS.md)
-before editing and follow the workflow's integration-branch and PR boundaries.
-Development works from this standalone clone.
-[docs/workflow.md](docs/workflow.md) describes how requirements become
-milestones and how work is designed, reviewed, verified, accepted in the hosts
-and archived.
+Clone this repository independently. Use Python 3.10 or newer and the
+[checks for your change](AGENTS.md#verification). Run `python tools/package_sp.py`
+at the repository root. Extract the `stou_texture_sync/` folder from the
+test archive in `dist/` into
+`<Documents>/Adobe/Adobe Substance 3D Painter/python/plugins/`.
+Installation from the archive, reload and removal await verification.
 
-With Python 3.10 or newer, run the scaffold checks:
-
-```powershell
-python tools/validate_project.py
-python -m compileall -q plugins
-python -m unittest discover -s prototypes/m0/tests
-python -m unittest discover -s tests
-```
-
-### Versions and packaging
-
-The `__version__` in `plugins/stou_texture_sync/__init__.py` is the single
-product version.
-
-```powershell
-python tools/version.py              # print the version
-python tools/version.py set 0.1.0    # set it and release the CHANGELOG entries
-python tools/package_sp.py           # build dist/StoUTextureSync-<version>-SP.zip
-```
-
-Only the release change sets the product version. `set` accepts a greater
-`MAJOR.MINOR.PATCH` version and moves the `Unreleased` entries of
-[CHANGELOG.md](CHANGELOG.md) under a heading for it.
-The archive contains one `stou_texture_sync/` folder with the runtime Python
-files and the LICENSE; it is meant to be extracted into Painter's
-`<Documents>/Adobe/Adobe Substance 3D Painter/python/plugins` folder. Any other
-file in the runtime folder, or syntax newer than Painter's Python 3.11, stops
-the build. Installing from the archive has not yet been verified in Painter.
-
-[prototypes/m0](prototypes/m0/README.md) holds the M0 host probes; they are not
-installed with the plug-in.
-
-These checks do not establish host compatibility. Implementation and host tests
-belong to the [M0 validation](https://github.com/Alexis-Li/StoUTextureSync/issues/2)
-and [M1 delivery](https://github.com/Alexis-Li/StoUTextureSync/issues/3) tasks.
-See the [product requirements](https://github.com/Alexis-Li/StoUTextureSync/issues/1),
-[domain terms](CONTEXT.md) and [integration decision](docs/adr/0001-file-based-sync.md).
-
-Licensed under [GPL-3.0-only](LICENSE).
+[First release scope](https://github.com/Alexis-Li/StoUTextureSync/issues/3) ·
+[Glossary](CONTEXT.md) · [Development and release](docs/workflow.md) · [GPL-3.0-only](LICENSE)

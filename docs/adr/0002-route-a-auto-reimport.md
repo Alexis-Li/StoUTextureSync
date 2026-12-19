@@ -1,38 +1,29 @@
-# Route A: publish source images and rely on UE Auto Reimport (DEC-01)
+# DEC-01 · Use UE Auto Reimport
 
-Decided by the user on 2026-10-19 in
-[M0](https://github.com/Alexis-Li/StoUTextureSync/issues/2), from the evidence
-in [m0-host-validation](../history/m0-host-validation.md). It confirms the
-initial direction of [ADR 0001](0001-file-based-sync.md).
+[Decision in M0](https://github.com/Alexis-Li/StoUTextureSync/issues/2#issuecomment-6263762679)
+for Painter 11.0 and the official Unreal Editor 5.7.4.
 
-Painter publishes each validated output by writing a temporary file beside the
-target and atomically replacing it; the official Unreal Editor 5.7.4 updates the
-existing Texture through Auto Reimport. In M0 this reimported only complete
-files, kept texture settings and material references, saved the packages and
-recovered offline changes (observed on synthetic samples, one to three changed
-1K files end to end in 3.0–4.0 s, event throttle 500 ms, idle wait 1.0 s,
-threshold 1.0 s). A change of all twelve files, 2K output and production scenes
-were not measured; twelve files alone take 2.8 s in UE, so the five-second
-target is not shown for them. In an idle-machine retest a background reimport
-never took the foreground from Painter (UE visible behind it or minimized, and
-one end-to-end run); tablet painting is checked in M1. No UE component is built
-for M1 (UE-02 and POC-06 are not needed).
+Use [source images](0001-file-based-sync.md) and UE Auto Reimport (route A).
+Write a complete temporary file beside each target and replace it atomically.
+The [M0 probes](../../prototypes/m0/README.md#measurements) observed complete
+imports and preserved material references on synthetic samples. This lets M1
+ship without a separate UE component.
 
-Required UE configuration, documented for users in M1 (UE-01):
+The panel reports file publication. UE source associations, import results
+and viewport changes require separate verification. Full sync compares against
+the disk file, so it cannot force UE to reimport an unchanged source.
+Revisit directed reimport with a UE component (route B) if production evidence
+shows a blocker in background refresh, recovery or confirmation of results.
 
-- Monitor Content Directories on; the source-image directory listed by absolute
-  path with a mount point (UE refuses an unmapped absolute directory); include
-  wildcard `*.png`.
-- Auto Create Assets, Auto Delete Assets and Prompt Before Action off.
-- Detect Changes On Startup on, so changes made while UE is closed are imported.
+## Editor settings
 
-Starting parameters: `TextureStateEvent` throttle 500 ms while real-time sync is
-active (global, restored on close), 1.0 s idle wait, UE Import Threshold 1.0 s
-(0.3 s was also measured, three files in 0.97 s; lower values are untested), 1K
-output by default. Background CPU throttling did not change latency in M0 and
-needs no setting.
+- Enable **Monitor Content Directories**. Add the absolute source directory
+  with a mount point and include `*.png`. UE rejected an unmapped absolute path.
+- Disable **Auto Create Assets**, **Auto Delete Assets** and **Prompt Before Action**.
+- Enable **Detect Changes On Startup** for edits made while UE is closed.
+- Start with **Import Threshold Time** at 1.0 s. The M0 runs found no reason
+  to change background CPU throttling.
 
-Consequences: the panel reports "file published", never "UE complete"; source
-association checks in UE stay with the user; a full sync is the recovery path
-when UE missed changes. Production scenes are not yet verified; a blocker found
-there reopens this decision rather than being worked around silently.
+Start Painter at 1K output, a 1.0 s idle wait and 500 ms `TextureStateEvent`
+throttling during real-time sync. The throttle is global. Restore the previous
+value when real-time sync stops or the plug-in closes.
