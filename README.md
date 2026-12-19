@@ -9,10 +9,14 @@ assets. You handle the first import and material connections.
 ## Availability
 
 **Test build `0.0.0` only. Use project copies and a separate source directory.**
-There is no release yet. [Issue #11](https://github.com/Alexis-Li/StoUTextureSync/issues/11)
-tracks acceptance on Windows, Painter 11.0 and the official Unreal Editor 5.7.4,
-including pen tablet tests and the five-second goal from the last stroke to a
-visible UE update. [Prototype measurements](prototypes/m0/README.md) used synthetic samples.
+There is no release yet. This build targets Windows, Painter 11.0 and the
+official Unreal Editor 5.7.4. Configure it in JSON. The panel has three sync
+controls and a status display. Large batches, 2K output and background UE
+viewports can take more than five seconds to update after the last stroke.
+[Pen tablet acceptance](https://github.com/Alexis-Li/StoUTextureSync/issues/11) is pending.
+
+[Roadmap](docs/roadmap.md) · [Sync architecture](docs/architecture.md) ·
+[Requirements](https://github.com/Alexis-Li/StoUTextureSync/issues/1) · [First release acceptance](https://github.com/Alexis-Li/StoUTextureSync/issues/3)
 
 ## Test configuration
 
@@ -46,8 +50,22 @@ visible UE update. [Prototype measurements](prototypes/m0/README.md) used synthe
    once. This saves the project ID and `.spp` path in the JSON. Both must match to sync.
 5. Run **Full sync** and check the images against the preview. Import them
    into a test UE project or check existing Texture source associations.
-   Set up [directory monitoring](docs/adr/0002-route-a-auto-reimport.md#editor-settings)
+   Set up [directory monitoring](#ue-directory-monitoring)
    and verify the materials before enabling real-time sync.
+
+### UE directory monitoring
+
+In UE Auto Reimport settings, enable **Monitor Content Directories**. Add
+the absolute path to the final source directory with a mount point and
+include `*.png`. Keep staging outside monitored paths. Disable **Auto Create Assets**,
+**Auto Delete Assets** and **Prompt Before Action**. Enable **Detect Changes On Startup**
+if you paint while UE is closed.
+
+Start with **Import Threshold Time** at 1 s. Try 0.3 s for a dedicated source
+directory where writers replace only complete files. This also affects other
+monitored directories. UE may read a large file while another tool is still
+writing it in place. Keep background throttling on to reduce resource use
+while painting. The plug-in leaves UE settings alone.
 
 ### Changing configurations
 
@@ -92,15 +110,13 @@ After a partial or interrupted publication, **turn off real-time sync**, fix
 any write error and run **Full sync**. An empty export cannot clear the pause.
 Check the batch before resuming. The plug-in never deletes obsolete source images.
 
-“文件已发布” (File published) confirms a source file write. Switch back to UE
+By default, Real-time sync sets the Painter texture event interval to 500 ms
+and waits 1 s after the last change event. “文件已发布” (File published)
+confirms a source file write. Switch back to UE
 to check the viewport. Background throttling can delay a visible update even
 after reimport. If the source is correct but UE missed the change, check the
 association and monitoring settings and reimport manually. Full sync skips
-unchanged files. Enable **Detect Changes On Startup** for offline edits.
-
-Default output is 1K with a 1 s idle wait. A single body part can update much
-faster than a batch of 12 maps. Large batches, 2K output and background
-viewports can exceed the five-second target. See [timing and settings](docs/adr/0002-route-a-auto-reimport.md#editor-settings).
+unchanged files.
 
 ## Development
 
@@ -110,5 +126,5 @@ at the repository root. Extract the `stou_texture_sync/` folder from the
 test archive in `dist/` into
 `<Documents>/Adobe/Adobe Substance 3D Painter/python/plugins/`.
 
-[First release scope](https://github.com/Alexis-Li/StoUTextureSync/issues/3) ·
-[Glossary](CONTEXT.md) · [Host checks](tools/host/README.md) · [Development and release](docs/workflow.md) · [GPL-3.0-only](LICENSE)
+[Glossary](CONTEXT.md) · [Host checks](tools/host/README.md) · [Prototype experiments](prototypes/m0/README.md) ·
+[Development and release](docs/workflow.md) · [GPL-3.0-only](LICENSE)

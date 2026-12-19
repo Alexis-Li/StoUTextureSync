@@ -4,12 +4,12 @@ Work from this independent repository. Run Git and `gh` here. Keep builds,
 tests and packaging independent of the collection, which owns only the
 submodule registration and pin. Leave sibling projects untouched.
 
-Read [CONTEXT.md](CONTEXT.md) and the relevant [decisions](docs/adr/).
-Use the [manual](README_CN.md) for current behavior,
-[issue #1](https://github.com/Alexis-Li/StoUTextureSync/issues/1) for remaining
-requirements and the relevant task for acceptance.
-Follow the [workflow](docs/workflow.md) for design, delivery, independent
-review, issue updates and releases.
+Start with the relevant issue for scope, acceptance and next action. Read by task.
+
+- Product and priorities · [manual](README_CN.md), [requirements #1](https://github.com/Alexis-Li/StoUTextureSync/issues/1), [roadmap](docs/roadmap.md).
+- Sync behavior and boundaries · [glossary](CONTEXT.md), [architecture](docs/architecture.md) and relevant [decisions](docs/adr/).
+- Performance and host evidence · [measurements and reproduction](tools/host/README.md).
+- Design, independent review, tracking and release · [workflow](docs/workflow.md).
 
 ## Painter and asset safety
 
