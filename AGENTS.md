@@ -4,7 +4,14 @@ Work from this independent repository. Run Git and `gh` here. Keep builds,
 tests and packaging independent of the collection, which owns only the
 submodule registration and pin. Leave sibling projects untouched.
 
-Start with the relevant issue for scope, acceptance and next action. Read by task.
+## Start or resume
+
+Read this worktree's `HANDOFF.md` first if present. Check `git status -sb`,
+recent commits and the relevant issue and PR before acting on it. Follow the
+latest user instructions. Resume only work still in scope.
+
+Keep the [local handoff](docs/workflow.md#session-handoff) current at
+checkpoints and before long runs. Read other material as needed.
 
 - Product and priorities · [manual](README_CN.md), [requirements #1](https://github.com/Alexis-Li/StoUTextureSync/issues/1), [roadmap](docs/roadmap.md).
 - Sync behavior and boundaries · [glossary](CONTEXT.md), [architecture](docs/architecture.md) and relevant [decisions](docs/adr/).

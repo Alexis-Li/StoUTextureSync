@@ -17,6 +17,31 @@ Update the owning text in place with the change. Link to evidence where it
 lives. Keep the two manuals aligned. Use Git and issue edit history for old
 wording. Distinguish implemented, reviewed, merged, host-verified and released.
 
+## Session handoff
+
+Keep one local `HANDOFF.md` at each worktree root. Git ignores it. The agent
+coordinating that worktree rewrites it in Chinese, in place, after a verified
+step, decision or rejected approach and before a long test, host run, delegation
+or review. Commit verified work on the permitted branch when authorized.
+
+On [resumption](../AGENTS.md#start-or-resume), verify earlier notes and agent
+reports against current files, running jobs and recorded results. Correct
+stale instructions before continuing. A next step grants no new authority.
+
+- **任务** — Goal, issue or PR when applicable, date, branch and full HEAD SHA.
+- **进行中** — Always present. Give the stopping point, uncommitted files and
+  their state, active runs and any host settings still to restore. Write `无`
+  when idle. Check for unsaved Painter or UE work before restarting either host.
+- **下一步** — One concrete action or the decision needed to proceed.
+- **已完成**, **关键决定**, **未验证** — Include only otherwise unrecorded
+  progress, reasons for choices or exclusions, and pending checks.
+
+Use references for facts already in Git, issues or docs. Keep credentials,
+machine paths, private assets and merged history out. Aim for about 40 lines
+during work. At delivery trim to about 15 or fewer, keeping the current task
+reference, branch, SHA, idle status and any next action. Omit empty sections
+except **进行中**.
+
 ## Plan the change
 
 - Agree changes to product scope, acceptance or important trade-offs with the
@@ -29,10 +54,14 @@ wording. Distinguish implemented, reviewed, merged, host-verified and released.
   check. For a change across modules, public interfaces, host contracts or
   resource ownership, review the design once before coding. Cover reuse,
   ownership, failure recovery, compatibility and how to observe each AC.
-  Reference existing decisions. Probe unproven host capabilities first.
+  Link existing decisions from the issue. Probe unproven host capabilities first.
 - Plan scripted checks with reproducible inputs. For manual acceptance, say
   who must judge what and why. Preserve the specified sample and acceptance
   criteria. Report blockers before changing scope.
+- For experiments, use the issue to define the baseline, fixed inputs, metrics
+  and stopping conditions. Compare under matching conditions. Record the
+  result and limits there, including what failed. Revisit a settled design
+  when measurements, a reproducible failure or a changed constraint warrant it.
 
 ## Delivery and review
 
@@ -50,10 +79,11 @@ For all other changes, use this process.
    automatic closure. Record the target, full base and head SHAs, covered
    AC and finding IDs, behavior, checks and gaps in the PR. Link this record
    from the issue instead of copying it.
-3. An independent reviewer reads the issue and comments, complete diff,
-   affected callers, failure paths and evidence. Publish the reviewed range,
-   reviewer, scope, verdict and blockers on the PR. A reviewer using the
-   author's account identifies themselves in a review comment.
+3. An independent reviewer checks the issue and comments, complete diff,
+   affected callers, failure paths and evidence against the original ACs.
+   Publish one conclusion per round on the PR with reviewer identity, full
+   base and head SHAs, scope, checks, verdict and blockers. Use a review
+   comment when sharing the author's account.
 4. Keep each `R-xxx` ID unique within the issue. Record the trigger, impact,
    evidence, blocking decision and completion condition. Confirm the cause
    before fixing it. Retest the failure and affected behavior. Add a regression
@@ -68,8 +98,9 @@ For all other changes, use this process.
    integration result and record its full SHA with the PR link on the issue.
 6. After merge, run `git fetch --prune origin`. Confirm remote branch cleanup.
    Switch a reused checkout to the target. Remove only clean, inactive task
-   worktrees and local branches contained in the target. Preserve dirty or
-   unmerged work and report pending cleanup.
+   worktrees and local branches contained in the target. Check ignored files
+   and the local handoff first. Preserve dirty or unmerged work and report
+   pending cleanup.
 
 Follow the task's authorization for commits, pushes, PRs, reviews, merges,
 tracker edits, closure and deletion. Continue authorized work across handoffs
@@ -88,8 +119,10 @@ List untested hosts and scenarios.
 Record host builds, OS, relevant machine conditions, neutral sample and preset
 identifiers, Texture Sets, Tiles, sizes, reproducible steps and observations.
 Include counts, units and requested statistics. Separate file publication,
-UE reimport and viewport visibility. Identify new runs and explain why any
-reused evidence still applies.
+UE reimport and viewport visibility. Distinguish new runs, reused results
+and inferences. Explain why reused evidence still applies. For user checks,
+prepare the actual sample and concise Chinese steps. Scripted edits cannot
+establish how continuous pen strokes feel.
 
 Keep required sanitized logs with their results. Keep reusable fixtures,
 measurements and reproduction instructions beside the relevant tests or
@@ -101,9 +134,10 @@ probes. Keep private assets and machine paths out of published material.
   editing. Preserve user decisions. Correct stale text at its source and use
   comments for distinct decisions, findings or evidence.
 - One writer per issue combines contributions and publishes updates in sequence.
-  Before each write, verify the issue or comment ID and author, then reconcile
-  concurrent edits with the latest text. Use UTF-8 body files and read the
-  saved text and links back. After a timeout, check before retrying.
+  Before each edit, verify the repository, issue or PR number, exact comment
+  ID where applicable and author. Reconcile concurrent edits. For issues, PRs
+  and comments use UTF-8 body files, compare saved text after normalizing
+  line endings and verify links. After a timeout, check before retrying.
 - On request or closure, consolidate duplicate text in place. Preserve useful
   evidence and incoming links. Verify replacements before removing any
   authorized, redundant material.
