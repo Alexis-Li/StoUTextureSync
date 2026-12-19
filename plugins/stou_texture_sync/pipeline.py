@@ -169,10 +169,13 @@ class SyncEngine:
         self._pending_first: float | None = None
         self._pending_last: float | None = None
         self._metrics: _BatchMetrics | None = None
+        self._log_warning: str | None = None
         self.last_result: BatchResult | None = None
 
     def _set_status(self, state: str, reason: str | None = None) -> None:
         status = format_status(state, reason)
+        if self._log_warning:
+            status = f"{status}。{self._log_warning}"
         if (state, status) != (self.state, self.status_text):
             self.state, self.status_text = state, status
             if self.on_status_changed is not None:
@@ -206,6 +209,7 @@ class SyncEngine:
     def on_project_changed(self, project_id: str | None) -> None:
         if not self._closed and self.scheduler.set_project(project_id):
             self.worker.cancel()
+            self._log_warning = None
             self._pending_first = self._pending_last = None
             if project_id and recovery_path(self.config, project_id).exists():
                 self.scheduler.requires_full_recovery = True
@@ -254,6 +258,7 @@ class SyncEngine:
         batch = self.scheduler.next_batch(now_mono)
         if batch is not None:
             self._metrics = _BatchMetrics(self._pending_first, self._pending_last, time.time())
+            self._log_warning = None
             self._pending_first = self._pending_last = None
             self._set_status("exporting")
         return batch
@@ -326,6 +331,7 @@ class SyncEngine:
         stale = outcome in ("stale_before_publish", "stale_during_publish")
         failed = outcome != "file_published" and not stale
         reason = {
+            "stale_during_publish": "文件发布中断",
             "partial_publication": "部分文件已发布",
             "target_locked": "目标目录被占用，请等待其他写入方释放目标目录",
             "export_not_success": "Painter 导出未成功，请检查预设和工程状态",
@@ -344,17 +350,20 @@ class SyncEngine:
             self._restore_change_times(metrics)
         self.scheduler.finish(batch, failed=failed or stale, pause_reason=reason,
                               require_full_recovery=require_full)
-        if failed and (current or (require_full and self.scheduler.is_same_project(batch))):
-            self._show_pending()
-        elif outcome == "file_published" and current:
+        warning = None
+        if metrics is not None:
+            warning = self._write_batch(batch, metrics, outcome, publish_s, files, published_wall)
+        if not self.scheduler.is_same_project(batch):
+            return
+        self._log_warning = warning
+        if outcome == "file_published" and current:
             note = None if published_wall else "没有需要发布的文件"
             self._set_status("file_published" if published_wall else "idle", note)
-            if self.scheduler.has_pending():
-                self._show_pending()
-        if metrics is not None:
-            self._write_batch(batch, metrics, outcome, publish_s, files, published_wall)
+            if not self.scheduler.has_pending():
+                return
+        self._show_pending()
 
-    def _write_batch(self, batch, metrics, outcome, publish_s, files, published_wall):
+    def _write_batch(self, batch, metrics, outcome, publish_s, files, published_wall) -> str | None:
         scope = (dict.fromkeys(name for name, spec in self.config.texture_sets.items() if spec.enabled)
                  if batch.full else batch.scope)
         last = metrics.last_change_wall
@@ -376,12 +385,14 @@ class SyncEngine:
                        for file in files],
             )
         except (OSError, ValueError) as exc:
-            self._set_status(self.state, f"无法写入诊断日志 ({type(exc).__name__})")
+            return f"无法写入诊断日志 ({type(exc).__name__})"
+        return None
 
     def close(self) -> bool:
         if not self._closed:
             self._closed = True
             self.scheduler.invalidate_project()
+            self._log_warning = None
             self._pending_first = self._pending_last = None
         stopped = self.worker.shutdown()
         if stopped:

@@ -436,15 +436,27 @@ class SchedulerTests(unittest.TestCase):
 
 
 class TargetAndPublishTests(WorkspaceTest):
-    def test_lock_contention_reacquisition_and_diagnostic_failure(self):
+    def test_lock_rejects_hard_link_without_changing_source_image(self):
+        source = self.target / "untouched.png"
+        original = png_bytes(4, 4, value=42)
+        source.write_bytes(original)
+        lock_path = self.target / LOCK_NAME
+        os.link(source, lock_path)
+        with self.assertRaises(OSError):
+            with TargetLock(self.target):
+                pass
+        self.assertTrue(lock_path.samefile(source))
+        self.assertEqual(source.read_bytes(), original)
+
+    def test_lock_contention_and_reacquisition_preserve_existing_file(self):
+        lock_path = self.target / LOCK_NAME
+        legacy = b'\0{"owner":"previous writer"}'
+        lock_path.write_bytes(legacy)
         first = TargetLock(self.target)
         second = TargetLock(self.target)
         with self.assertRaises(FileNotFoundError):
             TargetLock(self.target / "missing").acquire("test")
-        with patch("plugins.stou_texture_sync.target_lock.json.dumps", side_effect=RuntimeError("fault")):
-            with self.assertRaisesRegex(RuntimeError, "fault"):
-                first.acquire("test")
-        first.acquire("first")
+        first.acquire(owner="first")
         try:
             with self.assertRaises(RuntimeError):
                 first.acquire("again")
@@ -456,7 +468,41 @@ class TargetAndPublishTests(WorkspaceTest):
             first.release()
         second.acquire("second")
         second.release()
-        self.assertTrue((self.target / LOCK_NAME).is_file())
+        self.assertEqual(lock_path.read_bytes(), legacy)
+
+    def test_lock_released_after_exception_and_unlock_failure(self):
+        first = TargetLock(self.target)
+        with self.assertRaisesRegex(RuntimeError, "interrupted"):
+            with first:
+                raise RuntimeError("interrupted")
+        second = TargetLock(self.target)
+        second.acquire("second")
+        with patch("plugins.stou_texture_sync.target_lock._lock_byte", side_effect=OSError("fault")):
+            with self.assertRaisesRegex(OSError, "fault"):
+                second.release()
+        with first, self.assertRaises(LockBusy):
+            second.acquire("retry")
+        self.assertEqual((self.target / LOCK_NAME).read_bytes(), b"")
+
+    def test_lock_blocks_other_process_and_recovers_after_process_exit(self):
+        script = """
+import os, sys
+from plugins.stou_texture_sync.target_lock import LockBusy, TargetLock
+lock = TargetLock(sys.argv[1])
+try:
+    lock.acquire("worker")
+except LockBusy:
+    sys.exit(2)
+os._exit(3)
+"""
+        command = [sys.executable, "-c", script, self.target]
+        with TargetLock(self.target):
+            busy = subprocess.run(command, capture_output=True, text=True, timeout=10)
+            self.assertEqual(busy.returncode, 2, busy.stderr)
+        interrupted = subprocess.run(command, capture_output=True, text=True, timeout=10)
+        self.assertEqual(interrupted.returncode, 3, interrupted.stderr)
+        with TargetLock(self.target):
+            pass
 
     def test_stage_reset_only_removes_marked_current(self):
         current = self.stage / "current"
@@ -647,6 +693,62 @@ class PipelineTests(WorkspaceTest):
         self.assertIn("Painter 导出未成功", engine.status_text)
         self.assertIn("完整同步", engine.status_text)
         self.assertFalse(list(self.target.iterdir()))
+
+    def test_unwritable_log_keeps_export_failure_and_retry_instructions(self):
+        engine, _ = self.engine(enabled=True)
+        log = Path(engine.config.log_path)
+        log.mkdir()
+        engine.record_texture_change("Clothes", None, 0, time.time())
+        self.submit(engine, engine.begin_next_batch(1), {}, status="Error", message="preset missing")
+        self.assertEqual(engine.state, "paused")
+        self.assertIn("Painter 导出未成功", engine.status_text)
+        self.assertIn("立即同步", engine.status_text)
+        self.assertEqual(engine.status_text.count("无法写入诊断日志"), 1)
+        engine.set_realtime_enabled(False)
+        self.assertIn("preset missing", engine.status_text)
+        self.assertIn("完整同步", engine.status_text)
+        self.assertEqual(engine.status_text.count("无法写入诊断日志"), 1)
+        log.rmdir()
+        engine.request_full_sync()
+        self.submit(engine, engine.begin_next_batch(2), {"Clothes": [self.staged()]})
+        self.assertEqual(self.wait_result(engine).state, "file_published")
+        self.assertEqual(engine.status_text, "文件已发布")
+        self.assertTrue(log.is_file())
+
+    def test_unwritable_log_keeps_partial_publication_and_actual_recovery_result(self):
+        busy = True
+
+        def replace(temp, target):
+            if busy and target.endswith("_Normal.png"):
+                raise OSError("source busy")
+            os.replace(temp, target)
+
+        engine, _ = self.engine(replace=replace)
+        Path(engine.config.log_path).mkdir()
+        outputs = {"Clothes": [self.staged(), self.staged("Normal")]}
+
+        def sync():
+            engine.request_full_sync()
+            self.submit(engine, engine.begin_next_batch(1), outputs, kinds=("Albedo", "Normal"))
+            self.wait_result(engine)
+            self.assertEqual(engine.status_text.count("无法写入诊断日志"), 1)
+
+        sync()
+        self.assertEqual(engine.state, "paused")
+        self.assertIn("部分文件已发布", engine.status_text)
+        self.assertIn("T_Clothes_Normal.png", engine.status_text)
+        self.assertIn("source busy", engine.status_text)
+        self.assertIn("完整同步", engine.status_text)
+        busy = False
+        sync()
+        self.assertEqual(engine.state, "file_published")
+        self.assertTrue(engine.status_text.startswith("文件已发布"))
+        self.assertNotIn("完整同步", engine.status_text)
+        sync()
+        self.assertEqual(engine.state, "idle")
+        self.assertIn("没有需要发布的文件", engine.status_text)
+        engine.on_project_changed("project-b")
+        self.assertEqual(engine.status_text, "空闲")
 
     def test_required_output_missing_or_empty_never_resumes_partial_publication(self):
         engine, _ = self.engine()
@@ -969,6 +1071,59 @@ class PipelineTests(WorkspaceTest):
         self.assertEqual(self.wait_result(engine).state, "file_published")
         self.assertEqual(engine.state, "file_published")
         self.assertFalse(engine.scheduler.requires_full_recovery)
+
+    def test_cancel_after_last_replace_requires_full_sync_only_in_original_project(self):
+        for switch_project in (False, True):
+            with self.subTest(switch_project=switch_project):
+                replaced, proceed = threading.Event(), threading.Event()
+
+                def replace(temp, destination):
+                    os.replace(temp, destination)
+                    replaced.set()
+                    if not proceed.wait(3):
+                        raise RuntimeError("publication test did not release worker")
+
+                target = self.target / str(switch_project)
+                target.mkdir()
+                engine, _ = self.engine(replace=replace, enabled=True, target_dir=str(target),
+                                        log_path=str(self.stage / f"{switch_project}.jsonl"))
+                if switch_project:
+                    Path(engine.config.log_path).mkdir()
+                engine.record_texture_change("Clothes", None, 0, time.time())
+                outputs = {"Clothes": [self.staged()]}
+                self.submit(engine, engine.begin_next_batch(1), outputs)
+                try:
+                    self.assertTrue(replaced.wait(2))
+                    engine.set_realtime_enabled(False)
+                    if switch_project:
+                        engine.on_project_changed("project-b")
+                finally:
+                    proceed.set()
+                result = self.wait_result(engine)
+                self.assertEqual(result.files[0].status, "published")
+                self.assertTrue(result.recovery_required)
+                marker = publish.recovery_path(engine.config, "project-a")
+                self.assertTrue(marker.exists())
+                self.assertEqual(engine.scheduler.requires_full_recovery, not switch_project)
+                if switch_project:
+                    self.assertEqual(engine.status_text, "空闲")
+                    continue
+                record = json.loads(Path(engine.config.log_path).read_text(encoding="utf-8"))
+                self.assertEqual(record["outcome"], "stale_during_publish")
+                self.assertEqual(record["files"][0]["status"], "published")
+                self.assertEqual(engine.state, "paused")
+                self.assertIn("发布中断", engine.status_text)
+                self.assertIn("完整同步", engine.status_text)
+                self.assertNotIn("权限", engine.status_text)
+                engine.set_realtime_enabled(True)
+                engine.record_texture_change("Clothes", None, 2, time.time())
+                self.assertIsNone(engine.begin_next_batch(3))
+                self.assertFalse(engine.request_immediate_sync()[0])
+                engine.request_full_sync()
+                self.submit(engine, engine.begin_next_batch(4), outputs)
+                self.assertEqual(self.wait_result(engine).files[0].status, "skipped_same")
+                self.assertFalse(marker.exists())
+                self.assertFalse(engine.scheduler.requires_full_recovery)
 
     def test_cancel_mid_publish_keeps_partial_result_and_limits_recovery_to_its_project(self):
         for switch_project in (False, True):
@@ -1359,30 +1514,74 @@ class PainterControllerTests(WorkspaceTest):
         self.assertIsNotNone(c.engine.begin_next_batch(time.perf_counter() + 3))
 
     def test_save_cannot_restore_after_switch_uuid_mismatch_or_explicit_disable(self):
+        from itertools import product
+
         c = self.controller
         copy = self.root / "B.spp"
         copy.touch()
-        for event in ("disable", "close", "uuid", "path"):
-            with self.subTest(event=event):
+        for event, locked in product(("disable", "close", "uuid", "path"), (False, True)):
+            with self.subTest(event=event, locked=locked):
                 self.painter.project.file_path.return_value = str(self.project)
                 self.painter.project.get_uuid.return_value = "project-a"
                 c._on_project_opened(None)
                 c.set_realtime_enabled(True)
                 self.assertTrue(c.engine.scheduler.enabled)
+                c.engine.record_texture_change("Clothes", None, 1, 10)
                 c._on_before_save(SimpleNamespace(file_path=str(copy)))
+                if locked:
+                    c._on_project_saved(None)
+                    self.painter.project.get_uuid.side_effect = Exception("The project is locked")
+                    c._tick()
+                    c._tick()
+                    self.assertTrue(c.engine.scheduler.enabled)
                 if event == "disable":
                     c.set_realtime_enabled(False)
+                    if locked:
+                        c.panel.set_realtime_checked.reset_mock()
+                        c.set_realtime_enabled(True)
+                        c.panel.set_realtime_checked.assert_called_once_with(False)
                 elif event == "close":
                     c._on_project_left(None)
                 elif event == "uuid":
                     self.painter.project.get_uuid.return_value = "other"
                 else:
                     self.painter.project.file_path.return_value = str(copy)
-                c._on_project_saved(None)
+                if not locked:
+                    c._on_project_saved(None)
+                self.painter.project.get_uuid.side_effect = None
                 c._tick()
                 self.assertFalse(c.engine.scheduler.enabled)
+                self.assertFalse(c.engine.scheduler.has_pending())
+                self.painter.export.export_project_textures.assert_not_called()
                 if event != "disable":
                     self.assertFalse(c.request_full_sync()[0])
+
+    def test_repeated_save_lock_preserves_pending_edits_without_spinning(self):
+        c = self.controller
+        c.engine.record_texture_change("Clothes", None, 1, 10)
+        c._on_before_save(SimpleNamespace(file_path=str(self.root / "copy.spp")))
+        c._on_project_saved(None)
+        edition = self.painter.project.is_in_edition_state
+        edition.side_effect = Exception("The project is locked")
+        # A manual click can arrive before the scheduled project check.
+        self.assertFalse(c.request_full_sync()[0])
+        c._tick_timer.start.reset_mock()
+        c._tick()
+        self.assertFalse(c.request_immediate_sync()[0])
+        c._tick()
+        self.assertTrue(c.engine.scheduler.enabled)
+        self.assertEqual(c.engine.scheduler.pending(), {"Clothes": None})
+        c._tick_timer.start.assert_not_called()
+        self.assertIn("暂停", c.panel.set_status.call_args.args[0])
+        self.painter.export.export_project_textures.assert_not_called()
+        edition.side_effect = None
+        c._on_busy(SimpleNamespace(busy=False))
+        c._tick_timer.start.assert_called_once()
+        with patch.object(c, "_run_export") as export:
+            c._tick()
+            export.assert_called_once()
+            batch = export.call_args.args[0]
+            self.assertEqual((batch.trigger, batch.scope), ("auto", {"Clothes": None}))
 
     def test_copy_during_export_never_submits_old_files_and_requeues_changes(self):
         c = self.controller

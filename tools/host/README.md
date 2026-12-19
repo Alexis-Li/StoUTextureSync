@@ -8,7 +8,7 @@
 python tools/summarize_sync_logs.py --sync-log tools/host/measurements/sync.jsonl --ue-log tools/host/measurements/observations.jsonl --strict-sanitize --markdown
 ```
 
-两包均为 0.0.0 测试包，使用同一验收预设、500 ms 事件间隔。样本编号标识测试条件。验收结论见 [#11](https://github.com/Alexis-Li/StoUTextureSync/issues/11)。
+均为 0.0.0 测试包，使用同一验收预设、500 ms 事件间隔。样本编号标识测试条件。验收结论见 [#11](https://github.com/Alexis-Li/StoUTextureSync/issues/11)。
 
 | 样本 | 同步批次及条件 |
 | --- | --- |
@@ -17,8 +17,15 @@ python tools/summarize_sync_logs.py --sync-log tools/host/measurements/sync.json
 | s004、s005 | 关闭后台节流，UE 等待 0.3 s，Painter 等待 0.65 s。s004 的 2–4 为 1K 变化 12 张。s005 的 2–5、8–11、12–15 为 2K 变化 12、1、3 张。 |
 | s006、s007 | 同上，1K。s006 的 2–5、6–9、11 变化 1、3、3 张，15–17 为限 30 帧变化 3 张。s007 的 7–10 为限 30 帧变化 12 张。s006 的 12–14 和 s007 的 2–4 是两次离线更新。 |
 | s009、s010 | 1K 变化 12 张，关闭后台节流，限 30 帧，UE 等待 0.3 s。Painter 分别等待 1、0.65 s。每组最后一批和 s006 的 11、s007 的 10 都是连续改动 21 次。 |
+| s011、s012 | 服装单纹理集，备份后延长工程锁、替换时关闭再开启、硬链接锁和旧日志冲突。故意阻止日志写入的批次（s011 的 7、s012 的 5）无记录，按面板和文件检查，排除计时。 |
 
-- s003–s007 的包 SHA-256 为 `406bf28b3657236ca210cd5245857d9e66ca5928a53cae3575d5b9271cef2847`。其他样本为 `86e8414cc33ff874c7b18b0aebdd54931483e1cbcd1093d6d30e0ab3d29d6ee7`。
+| 样本 | 实测包 SHA-256 |
+| --- | --- |
+| s001、s002、s008–s010 | `86e8414cc33ff874c7b18b0aebdd54931483e1cbcd1093d6d30e0ab3d29d6ee7` |
+| s003–s007 | `406bf28b3657236ca210cd5245857d9e66ca5928a53cae3575d5b9271cef2847` |
+| s011 | `44ae35fb020c83d37806961932b42980728681efd1886b4bd28a8453a1597630` |
+| s012 | `c8bd9f6c675376260db3b839adeda25db958a6a23155fc00ff9421c0fa56d582` |
+
 - [资源采样](measurements/resources.csv)按组记录双宿主空闲时的累计进程 CPU 秒数、进程专用内存和系统计数。CPU 占比取累计秒数差除以时间差（秒）和逻辑处理器数。`fps_cap=0` 表示未额外限帧。其他工作也会影响整机内存、页面读入和显存。
 
 ## 新建实验

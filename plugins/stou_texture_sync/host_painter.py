@@ -249,8 +249,6 @@ class PainterSyncController(QtCore.QObject):
         if self._save_phase == "saving":
             self._status = "等待保存或另存完成。若保存失败，请原地保存或重载插件"
             return False
-        just_saved = self._save_phase == "saved"
-        self._save_phase = None
         try:
             project_uuid, path = self._current_project()
             if not self.config.project_uuid:
@@ -258,17 +256,23 @@ class PainterSyncController(QtCore.QObject):
             if project_uuid != self.config.project_uuid or path != Path(self.config.project_path):
                 raise ConfigError("配置与当前工程不匹配，请重新选择配置")
         except Exception as exc:
-            # ProjectSaved itself can still run under Painter's project lock.
-            # Defer one host error, never a confirmed path/UUID mismatch.
-            if just_saved and not isinstance(exc, ConfigError):
+            # A save lock can outlast several checks, including manual requests.
+            # Retry once, then wait for another host event or user action.
+            if self._save_phase in ("saved", "locked") and not isinstance(exc, ConfigError):
                 self._cancel_for_save()
-                self._schedule()
+                if self._save_phase == "saved":
+                    self._schedule()
+                self._save_phase = "locked"
+                self._status = "同步已暂停。保存后暂时无法核对工程，请等待解锁或点击同步重试"
                 return False
             # Painter may raise ProjectError while switching or leaving edition.
             self._invalidate()
             self._apply_throttle(False)
             self._status = format_status("unconfigured", str(exc))
             return False
+        if self._save_phase:
+            self._save_phase = None
+            self._status = self.engine.status_text
         if self.engine.scheduler.project_id is None:
             self.engine.on_project_changed(project_uuid)
             self._status = self.engine.status_text
@@ -304,12 +308,15 @@ class PainterSyncController(QtCore.QObject):
                     self.engine.record_texture_change(name, changed_tile, mono, last)
 
     def _on_status(self, _state, text) -> None:
-        self._status = text
+        # A cancelled worker may finish while the project is still locked.
+        if self._save_phase != "locked":
+            self._status = text
 
     def set_realtime_enabled(self, enabled: bool) -> None:
         if self._closed or self.engine is None:
             return
         if enabled and not self._refresh_project():
+            self._panel_state = None  # Undo a rejected checkbox click even if status is unchanged.
             self._render()
             return
         if not enabled and self.engine.set_realtime_enabled(False):
