@@ -1,5 +1,8 @@
 name: Validate project
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
 jobs:
   validate:
     runs-on: ubuntu-latest

@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 
 class NamingError(ValueError):
@@ -20,60 +21,48 @@ _TOKENS = {
     "textureSet": None,  # replaced by the escaped bound Texture Set name
     # A colour-space name contains a letter, so a bare Tile number is never taken for one.
     "colorSpace": r"(?P<colorSpace>[A-Za-z0-9\-]*[A-Za-z][A-Za-z0-9\-]*)",
-    "udim": r"(?P<udim>1\d{3})",
+    "udim": r"(?P<udim>1[0-9]{3})",
 }
 
 
+@lru_cache(maxsize=256)
 def template_regex(template: str, texture_set: str) -> re.Pattern:
     """Compile a preset file-name template for one bound Texture Set."""
-    out, i, depth = [], 0, 0
-    while i < len(template):
-        char = template[i]
-        if char == "(":
-            out.append("(?:")
-            depth += 1
-        elif char == ")":
-            if depth == 0:
-                raise NamingError(f"unbalanced ')' in template {template!r}")
-            out.append(")?")
-            depth -= 1
-        elif char == "$":
-            match = re.match(r"\$([A-Za-z]+)", template[i:])
-            if not match or match.group(1) not in _TOKENS:
-                raise NamingError(f"unsupported token in template {template!r} at {i}")
-            name = match.group(1)
-            out.append(f"(?P<textureSet>{re.escape(texture_set)})" if name == "textureSet"
-                       else _TOKENS[name])
-            i += len(match.group(0))
-            continue
-        else:
-            out.append(re.escape(char))
-        i += 1
-    if depth:
-        raise NamingError(f"unbalanced '(' in template {template!r}")
-    _validate_token_boundaries(template, _parse_template(template))
-    try:
-        return re.compile("^" + "".join(out) + r"\.(?P<ext>[A-Za-z0-9]+)$")
-    except re.error as exc:
-        raise NamingError(f"invalid preset template {template!r}: {exc}") from exc
+    def expression(nodes):
+        for node in nodes:
+            if isinstance(node, str):
+                yield re.escape(node)
+            elif node[0] == "group":
+                yield "(?:" + "".join(expression(node[1])) + ")?"
+            elif node[1] == "textureSet":
+                yield f"(?P<textureSet>{re.escape(texture_set)})"
+            else:
+                yield _TOKENS[node[1]]
+
+    return re.compile("^" + "".join(expression(_template(template))) + r"\.(?P<ext>[A-Za-z0-9]+)$")
 
 
 def map_type(template: str) -> str:
     """The literal map-type part of a template: T_$textureSet_Albedo(...) -> Albedo."""
-    core = re.sub(r"\([^()]*\)", "", template)
-    core = core.replace("$textureSet", "\0")
-    tail = core.split("\0", 1)[-1].strip("_")
-    if not tail or "$" in tail:
+    nodes = _template(template)
+    if ("tok", "textureSet") in nodes:
+        nodes = nodes[nodes.index(("tok", "textureSet")) + 1:]
+    tail = "".join(node for node in nodes if isinstance(node, str)).strip("_")
+    if not tail or any(isinstance(node, tuple) and node[0] == "tok" for node in nodes):
         raise NamingError(f"template has no literal map type: {template!r}")
     return tail
 
 
 def udim_to_uv(udim: int) -> tuple[int, int]:
+    if type(udim) is not int or not 1001 <= udim <= 1999:
+        raise NamingError(f"invalid UDIM {udim!r}")
     index = udim - 1001
     return index % 10, index // 10
 
 
 def uv_to_udim(u: int, v: int) -> int:
+    if type(u) is not int or type(v) is not int or not 0 <= u <= 9 or v < 0 or u + 10 * v > 998:
+        raise NamingError(f"invalid Tile coordinates {(u, v)!r}")
     return 1001 + u + 10 * v
 
 
@@ -118,42 +107,62 @@ def validate_basename(name: str) -> None:
         raise NamingError(f"unsafe file name {name!r}")
 
 
-def final_name(file_name: str, templates: list[str], naming: TextureSetNaming) -> str:
-    """Return the final source-image name for one exported file."""
+@dataclass(frozen=True)
+class NamedOutput:
+    texture_set: str
+    final_name: str
+    udim: int | None
+    template_index: int
+
+
+def _target_stem(template, naming, stem, udim, color, tile_suffix):
+    """Apply the same rule to literal outputs and potential colour-space variants."""
+    if naming.mode == "keep":
+        if not (tile_suffix and naming.strip_tile_suffix):
+            return stem
+        # The separator belongs to the template, never to the Texture Set name.
+        before = template.partition("$udim")[0]
+        result = stem[:-5] if before.endswith(("_", ".", "-")) else stem[:-4]
+        if not result:
+            raise NamingError(f"{template!r}: removing the Tile would leave an empty name")
+        return result
+    if udim is None:
+        raise NamingError(f"{naming.texture_set}: body-part mode needs a Tile suffix")
+    part = naming.tile_parts.get(udim)
+    if part is None:
+        raise NamingError(f"{naming.texture_set}: Tile {udim} has no body-part mapping")
+    prefix = f"{naming.character_prefix}_" if naming.character_prefix else ""
+    suffix = f"_{color}" if color else ""
+    return f"T_{prefix}{part}_{map_type(template)}{suffix}"
+
+
+def _match_output(file_name: str, templates: list[str], naming: TextureSetNaming) -> NamedOutput:
     validate_basename(file_name)
-    naming.validate()
     matches = []
-    for template in templates:
+    for index, template in enumerate(templates):
         match = template_regex(template, naming.texture_set).fullmatch(file_name)
         if match:
-            matches.append((template, match))
+            matches.append((index, match))
     if not matches:
         raise NamingError(f"{file_name}: does not match any preset template")
     if len(matches) > 1:
         raise NamingError(f"{file_name}: matches several preset templates")
-    template, match = matches[0]
-    color = match.group("colorSpace") if "colorSpace" in match.re.groupindex else None
-    udim = match.group("udim") if "udim" in match.re.groupindex else None
-    if udim and not 1001 <= int(udim) <= 1999:
+    index, match = matches[0]
+    fields = match.groupdict()
+    udim = int(fields["udim"]) if fields.get("udim") else None
+    if udim is not None and not 1001 <= udim <= 1999:
         raise NamingError(f"{file_name}: invalid UDIM {udim}")
-    ext = match.group("ext")
-    kind = map_type(template)
-    color_suffix = f"_{color}" if color else ""
-    if naming.mode == "keep":
-        if udim and not naming.strip_tile_suffix:
-            return file_name
-        name = f"T_{naming.texture_set}_{kind}{color_suffix}.{ext}"
-        validate_basename(name)
-        return name
-    if not udim:
-        raise NamingError(f"{file_name}: body-part mode needs a Tile suffix")
-    part = naming.tile_parts.get(int(udim))
-    if part is None:
-        raise NamingError(f"{file_name}: Tile {udim} has no body-part mapping")
-    prefix = f"{naming.character_prefix}_" if naming.character_prefix else ""
-    name = f"T_{prefix}{part}_{kind}{color_suffix}.{ext}"
+    stem, ext = os.path.splitext(file_name)
+    tile_suffix = udim is not None and match.end("udim") == len(stem)
+    name = _target_stem(templates[index], naming, stem, udim, fields.get("colorSpace"), tile_suffix) + ext
     validate_basename(name)
-    return name
+    return NamedOutput(naming.texture_set, name, udim, index)
+
+
+def final_name(file_name: str, templates: list[str], naming: TextureSetNaming) -> str:
+    """Return the final source-image name for one exported file."""
+    naming.validate()
+    return _match_output(file_name, templates, naming).final_name
 
 
 _COLOR_SPACE_RE = re.compile(r"[a-z0-9\-]*[a-z][a-z0-9\-]*")
@@ -177,34 +186,54 @@ class FinalNamePattern:
                               else f"{self.prefix}<colorSpace>{self.suffix}")
 
 
-def _parse_template(template: str) -> list:
-    """Nested list of literal characters, ('tok', name) and ('group', children)."""
+def _parse_template(template: str) -> tuple:
+    """Nested tuples of literal characters, ('tok', name) and ('group', children)."""
+    if not template or "\0" in template:
+        raise NamingError(f"invalid preset template {template!r}")
     stack: list[list] = [[]]
+    tokens = set()
     i = 0
     while i < len(template):
         char = template[i]
         if char == "(":
             stack.append([])
         elif char == ")":
-            children = stack.pop()
+            if len(stack) == 1:
+                raise NamingError(f"unbalanced ')' in template {template!r}")
+            children = tuple(stack.pop())
             stack[-1].append(("group", children))
         elif char == "$":
-            name = re.match(r"\$([A-Za-z]+)", template[i:]).group(1)
+            match = re.match(r"\$([A-Za-z]+)", template[i:])
+            if not match or match.group(1) not in _TOKENS:
+                raise NamingError(f"unsupported token in template {template!r} at {i}")
+            name = match.group(1)
+            if name in tokens:
+                raise NamingError(f"repeated token in template {template!r} at {i}")
+            tokens.add(name)
             stack[-1].append(("tok", name))
             i += len(name) + 1
             continue
         else:
             stack[-1].append(char)
         i += 1
-    return stack[0]
+    if len(stack) > 1:
+        raise NamingError(f"unbalanced '(' in template {template!r}")
+    return tuple(stack[0])
 
 
-def _has_token(nodes: list, name: str) -> bool:
+@lru_cache(maxsize=128)
+def _template(template: str) -> tuple:
+    nodes = _parse_template(template)
+    _validate_token_boundaries(template, nodes)
+    return nodes
+
+
+def _has_token(nodes: tuple, name: str) -> bool:
     return any(node == ("tok", name) or (isinstance(node, tuple) and node[0] == "group"
                                          and _has_token(node[1], name)) for node in nodes)
 
 
-def _variants(nodes: list, with_udim: bool, omit_udim_groups: bool = False) -> list[list]:
+def _variants(nodes: tuple, with_udim: bool, omit_udim_groups: bool = False) -> list[list]:
     """Every flat token sequence an optional-group choice can produce."""
     variants: list[list] = [[]]
     for node in nodes:
@@ -224,7 +253,7 @@ def _variants(nodes: list, with_udim: bool, omit_udim_groups: bool = False) -> l
 _BOUNDARY_FILLER_RE = re.compile(r"[A-Za-z0-9\-]*")
 
 
-def _validate_token_boundaries(template: str, nodes: list) -> None:
+def _validate_token_boundaries(template: str, nodes: tuple) -> None:
     """Reject ``$colorSpace`` and ``$udim`` with no separator that a colour space cannot contain."""
     wanted = {("tok", "colorSpace"), ("tok", "udim")}
     for variant in _variants(nodes, with_udim=True):
@@ -242,38 +271,33 @@ def _validate_token_boundaries(template: str, nodes: list) -> None:
             last_index, last_token = index, node
 
 
-def source_name_patterns(template: str, texture_set: str, udim: int | None, *,
-                         include_optional_udim_omit: bool = False) -> list[FinalNamePattern]:
-    """Exported-stem patterns ``template`` emits for one Texture Set and Tile.
-
-    With ``include_optional_udim_omit`` the result is every stem the template accepts at run
-    time, which also covers file names that leave an optional ``$udim`` group out.
-    """
-    template_regex(template, texture_set)
-    nodes = _parse_template(template)
-    if udim is None and any(node == ("tok", "udim") for node in nodes):
+def _patterns(template: str, texture_set: str, udim: int | None, *,
+              naming: TextureSetNaming | None = None, omit_udim=False) -> tuple[FinalNamePattern, ...]:
+    nodes = _template(template)
+    if udim is None and ("tok", "udim") in nodes:
         raise NamingError(f"{texture_set}: the preset requires a Tile suffix")
-    patterns: list[FinalNamePattern] = []
-    for variant in _variants(nodes, udim is not None, include_optional_udim_omit):
-        before, after, hole = [], [], False
-        for node in variant:
-            if node == ("tok", "colorSpace"):
-                hole = True
-                continue
-            if node == ("tok", "textureSet"):
-                text = texture_set
-            elif node == ("tok", "udim"):
-                text = str(udim)
-            else:
-                text = node
-            (after if hole else before).append(text)
-        prefix, suffix = "".join(before), "".join(after)
-        pattern = FinalNamePattern(
-            prefix.casefold(), suffix.casefold() if hole else None,
-            f"{prefix}{'<colorSpace>' + suffix if hole else ''}.png")
+    # NUL cannot appear in any valid basename. It represents an arbitrary colour space.
+    values = {("tok", "textureSet"): texture_set, ("tok", "udim"): str(udim), ("tok", "colorSpace"): "\0"}
+    patterns = []
+    for variant in _variants(nodes, udim is not None, omit_udim):
+        stem = "".join(values.get(node, node) for node in variant)
+        if naming is not None:
+            tile = udim if ("tok", "udim") in variant else None
+            stem = _target_stem(template, naming, stem, tile, "\0" if "\0" in stem else None,
+                                tile is not None and variant[-1] == ("tok", "udim"))
+        validate_basename(stem.replace("\0", "c") + ".png")
+        prefix, hole, suffix = stem.casefold().partition("\0")
+        pattern = FinalNamePattern(prefix, suffix if hole else None, stem.replace("\0", "<colorSpace>") + ".png")
         if pattern not in patterns:
             patterns.append(pattern)
-    return patterns
+    return tuple(patterns)
+
+
+@lru_cache(maxsize=512)
+def source_name_patterns(template: str, texture_set: str, udim: int | None, *,
+                         include_optional_udim_omit: bool = False) -> tuple[FinalNamePattern, ...]:
+    """Possible export stems, optionally including omitted Tile groups accepted by the matcher."""
+    return _patterns(template, texture_set, udim, omit_udim=include_optional_udim_omit)
 
 
 def pattern_matches_template(emitted: FinalNamePattern, template: str, texture_set: str,
@@ -306,53 +330,10 @@ def pattern_matches_template(emitted: FinalNamePattern, template: str, texture_s
 
 
 def final_name_patterns(template: str, naming: TextureSetNaming,
-                        udim: int | None) -> list[FinalNamePattern]:
-    """All final-stem patterns ``template`` can produce for one Texture Set and Tile."""
-    template_regex(template, naming.texture_set)
+                        udim: int | None) -> tuple[FinalNamePattern, ...]:
+    """All final-stem patterns one binding can produce, including optional colour spaces."""
     naming.validate()
-    nodes = _parse_template(template)
-    _validate_token_boundaries(template, nodes)
-    if udim is None and any(node == ("tok", "udim") for node in nodes):
-        raise NamingError(f"{naming.texture_set}: the preset requires a Tile suffix")
-    part = None
-    if naming.mode == "body_part":
-        if udim is None:
-            raise NamingError(f"{naming.texture_set}: body-part mode needs a Tile suffix")
-        part = naming.tile_parts.get(udim)
-        if part is None:
-            raise NamingError(f"{naming.texture_set}: Tile {udim} has no body-part mapping")
-    kind = map_type(template)
-    patterns: list[FinalNamePattern] = []
-    for variant in _variants(nodes, udim is not None):
-        before, after, hole, has_udim = [], [], False, False
-        for node in variant:
-            if node == ("tok", "colorSpace"):
-                hole = True
-                continue
-            if node == ("tok", "textureSet"):
-                text = naming.texture_set
-            elif node == ("tok", "udim"):
-                text, has_udim = str(udim), True
-            else:
-                text = node
-            (after if hole else before).append(text)
-        if naming.mode == "keep" and has_udim and not naming.strip_tile_suffix:
-            prefix, suffix = "".join(before), "".join(after)
-        else:
-            if naming.mode == "body_part":
-                if not has_udim:
-                    raise NamingError(f"{naming.texture_set}: body-part mode needs a Tile suffix")
-                head = f"T_{naming.character_prefix + '_' if naming.character_prefix else ''}{part}_{kind}"
-            else:
-                head = f"T_{naming.texture_set}_{kind}"
-            prefix, suffix = (head + "_", "") if hole else (head, "")
-        validate_basename(f"{prefix}{'c' + suffix if hole else ''}.png")
-        pattern = FinalNamePattern(
-            prefix.casefold(), suffix.casefold() if hole else None,
-            f"{prefix}{'<colorSpace>' + suffix if hole else ''}.png")
-        if pattern not in patterns:
-            patterns.append(pattern)
-    return patterns
+    return _patterns(template, naming.texture_set, udim, naming=naming)
 
 
 def _legal_chars(text: str) -> bool:
@@ -435,19 +416,51 @@ def find_pattern_overlaps(items) -> list[tuple]:
     return found
 
 
-def plan_names(files: dict[str, list[str]], templates: list[str],
-               namings: dict[str, TextureSetNaming]) -> dict[str, str]:
-    """Map exported paths (grouped by Texture Set) to unique final names.
+def validate_binding_uniqueness(config, templates, available_tiles=None) -> None:
+    """Reject ambiguous templates and potential collisions, even on unchanged bindings."""
+    items, errors = [], []
+    for name, binding in config.texture_sets.items():
+        if not binding.enabled:
+            continue
+        naming = binding.to_naming()
+        if available_tiles is not None and name in available_tiles:
+            udims = {uv_to_udim(u, v) for u, v in available_tiles[name]}
+        else:
+            udims = binding.tile_parts.keys() | binding.tile_size_log2.keys()
+        for udim in sorted(udims) or [None]:
+            for index, template in enumerate(templates):
+                emitted = source_name_patterns(template, name, udim)
+                patterns = _patterns(template, name, udim, naming=naming)
+                items.extend(((name, udim, template), pattern) for pattern in patterns)
+                # The matcher accepts more names than the preset emits for this Tile.
+                for other, candidate in enumerate(templates):
+                    if index == other:
+                        continue
+                    clash = next((p for p in emitted if pattern_matches_template(p, candidate, name, udim)), None)
+                    if clash is not None:
+                        errors.append(
+                            f"{name} Tile {udim}: {clash.describe()} can match the same exported "
+                            f"file: presets {template!r} and {candidate!r}")
+    reported = set()
+    for owner_a, pattern_a, owner_b, pattern_b in find_pattern_overlaps(items):
+        if (owner_a, owner_b) not in reported:
+            reported.add((owner_a, owner_b))
+            errors.append(f"{pattern_a.describe()} and {pattern_b.describe()} can produce the "
+                          f"same final name: produced by both {owner_a} and {owner_b}")
+    if errors:
+        raise NamingError("; ".join(errors))
 
-    Raises NamingError listing every problem, so nothing is published from an
-    ambiguous configuration.
-    """
+
+def plan_outputs(files: dict[str, list[str]], templates: list[str],
+                 namings: dict[str, TextureSetNaming]) -> dict[str, NamedOutput]:
+    """Match each unique planned path once, preserving the output identity for publication."""
     result, errors, owners, seen = {}, [], {}, set()
     for texture_set, paths in files.items():
         naming = namings.get(texture_set)
         if naming is None:
             errors.append(f"{texture_set}: no naming configuration")
             continue
+        naming.validate()
         for path in paths:
             basename = re.split(r"[/\\]", os.fspath(path))[-1]
             path_key = os.path.normpath(os.fspath(path).replace("\\", "/")).casefold()
@@ -456,16 +469,22 @@ def plan_names(files: dict[str, list[str]], templates: list[str],
                 continue
             seen.add(path_key)
             try:
-                name = final_name(basename, templates, naming)
+                output = _match_output(basename, templates, naming)
             except NamingError as exc:
                 errors.append(str(exc))
                 continue
+            name = output.final_name
             key = name.casefold()
             if key in owners:
                 errors.append(f"{name}: produced by both {owners[key]} and {basename}")
                 continue
             owners[key] = basename
-            result[path] = name
+            result[path] = output
     if errors:
         raise NamingError("; ".join(errors))
     return result
+
+
+def plan_names(files: dict[str, list[str]], templates: list[str],
+               namings: dict[str, TextureSetNaming]) -> dict[str, str]:
+    return {path: output.final_name for path, output in plan_outputs(files, templates, namings).items()}

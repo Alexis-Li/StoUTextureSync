@@ -2,21 +2,17 @@
 
 from __future__ import annotations
 
-import json
-import os
 import queue
-import re
 import threading
 import time
 from dataclasses import dataclass, field
-from pathlib import Path
 
 from .config import SyncConfig
-from .naming import (
-    NamingError, final_name_patterns, find_pattern_overlaps, pattern_matches_template,
-    plan_names, source_name_patterns, udim_to_uv, uv_to_udim,
-)
-from .publish import STAGE_MARKER, BatchResult, publish_batch
+from .export_plan import ValidationOutcome, validate_export
+from .image_validation import validate_images
+from .naming import udim_to_uv
+from .publish import BatchResult, publish_batch, recovery_path
+from .sync_log import SyncLogWriter
 from .scheduler import WHOLE, Batch, Scheduler
 from .target_lock import TargetLock
 
@@ -30,136 +26,14 @@ STATUS_TEXT = {
     "stopped": "已停止",
 }
 
-# Local-path redaction. A value that is exactly a UE virtual path or a public URL is kept as is;
-# inside free text only public URLs are kept, so no guess about the words after a ``/Game/...``
-# token can leak a local path.
-_WHOLE_UE_PATH_RE = re.compile(r"/(?:Game|Engine|Script)(?:/[\w-]+)+(?:\.[\w-]+)?")
-_PUBLIC_URL_RE = re.compile(r"(?:https?|resource)://[^\s\"'<>|,;]+", re.IGNORECASE)
-_LOCAL_EXT_RE = re.compile(
-    r"\.(?:png|tga|exr|jpg|jpeg|bmp|tif|tiff|psd|spp|sbsar|uproject|uasset|umap|jsonl?|log|txt|"
-    r"py|bat|ps1|exe|dll|zip)$", re.IGNORECASE)
-_LOCAL_START_RE = re.compile(
-    r"file://|(?<![A-Za-z0-9_])[A-Za-z]:[\\/]|\\\\[^\\/\s\"'<>|]+\\|//[^\\/\s\"'<>|]+/|"
-    r"(?<![A-Za-z0-9_])~[/\\]|(?<![\w./\\])/(?=[^\s/\"'<>|])", re.IGNORECASE)
-_SEPARATORS = " \t,;:=([{"
-_QUOTE_OPENERS = " \t\r\n,;:=([{"
-_CLOSING_FOLLOWERS = " \t\r\n.,;:)]}\""
-_HARD_STOPS = "\r\n<>|\""
-
-
-def _match_public_url(text: str, pos: int) -> int | None:
-    """Return the URL end, stopping before any unmatched closing bracket."""
-    match = _PUBLIC_URL_RE.match(text, pos)
-    if match is None:
-        return None
-    depth = {"(": 0, "[": 0, "{": 0}
-    closing = {")": "(", "]": "[", "}": "{"}
-    for i in range(pos, match.end()):
-        char = text[i]
-        if char in depth:
-            depth[char] += 1
-        elif char in closing:
-            opening = closing[char]
-            if depth[opening] == 0:
-                return i
-            depth[opening] -= 1
-    return match.end()
-
-
-def _quote_closes(text: str, index: int, active_quote) -> bool:
-    """Whether the apostrophe at ``index`` ends the apostrophe-quoted path being scanned."""
-    if active_quote != "'" or text[index] != "'":
-        return False
-    line_end = next((i for i in range(index + 1, len(text)) if text[i] in "\r\n"), len(text))
-    # An odd number of apostrophes left on the line means a later one closes the quote.
-    if text[index + 1:line_end].count("'") % 2 == 1:
-        return False
-    return index + 1 == len(text) or text[index + 1] in _CLOSING_FOLLOWERS
-
-
-def _local_path_end(text: str, start: int, active_quote) -> int:
-    k = start
-    while k < len(text):
-        char = text[k]
-        if char in _HARD_STOPS or _quote_closes(text, k, active_quote):
-            break
-        if char in _SEPARATORS:
-            j = k
-            while j < len(text) and text[j] in _SEPARATORS:
-                j += 1
-            if _match_public_url(text, j) is not None:
-                break
-        k += 1
-    # Keep a sentence-final period that is not part of the path.
-    if k - 1 > start and text[k - 1] == "." and (k == len(text) or text[k].isspace()):
-        k -= 1
-    return k
-
-
-def _opens_quote(text: str, pos: int) -> bool:
-    char = text[pos]
-    if pos > 0 and text[pos - 1] not in _QUOTE_OPENERS:
-        return False
-    close = text.find(char, pos + 1)
-    return close != -1 and "\n" not in text[pos + 1:close] and "\r" not in text[pos + 1:close]
-
-
-def sanitize_local_paths(value: str) -> str:
-    """Replace local file paths with ``<local path>``; keep public URLs and whole UE virtual paths."""
-    if _WHOLE_UE_PATH_RE.fullmatch(value) and not _LOCAL_EXT_RE.search(value):
-        return value
-    out, pos, active_quote = [], 0, None
-    while pos < len(value):
-        char = value[pos]
-        if char in "\r\n":
-            active_quote = None
-        elif char in "\"'":
-            if char == active_quote:
-                active_quote = None
-                out.append(char)
-                pos += 1
-                continue
-            if active_quote is None and _opens_quote(value, pos):
-                active_quote = char
-                out.append(char)
-                pos += 1
-                continue
-        url_end = _match_public_url(value, pos)
-        if url_end is not None:
-            out.append(value[pos:url_end])
-            pos = url_end
-            continue
-        start = _LOCAL_START_RE.match(value, pos)
-        if start:
-            out.append("<local path>")
-            pos = max(_local_path_end(value, start.end(), active_quote), start.end())
-            continue
-        out.append(char)
-        pos += 1
-    return "".join(out)
-
 
 def format_status(state: str, reason: str | None = None) -> str:
     text = STATUS_TEXT.get(state, state)
     return f"{text}：{reason}" if reason else text
 
 
-def _basename(path) -> str:
-    return re.split(r"[/\\]", os.fspath(path))[-1]
-
-
-def _sanitize(value):
-    if isinstance(value, str):
-        return sanitize_local_paths(value)
-    if isinstance(value, dict):
-        return {_sanitize(key): _sanitize(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_sanitize(item) for item in value]
-    return value
-
-
 def build_export_configs(config: SyncConfig, batch: Batch, preset_url: str, stage_dir: str,
-                         available_tiles: dict[str, list[tuple[int, int]]] | None = None) -> list[dict]:
+                         available_tiles: dict[str, list[tuple[int, int]]]) -> list[dict]:
     scope = dict.fromkeys(config.texture_sets, WHOLE) if batch.full else batch.scope
     entries = []
     parameters = [{"parameters": {"paddingAlgorithm": "infinite", "sizeLog2": config.size_log2}}]
@@ -167,6 +41,8 @@ def build_export_configs(config: SyncConfig, batch: Batch, preset_url: str, stag
         binding = config.texture_sets.get(name)
         if binding is None or not binding.enabled or tiles == set():
             continue
+        if name not in available_tiles:
+            raise ValueError(f"工程中找不到 Texture Set：{name}")
         entry = {"rootPath": name}
         if tiles is not WHOLE:
             entry["filter"] = {"uvTiles": [list(tile) for tile in sorted(tiles)]}
@@ -174,13 +50,11 @@ def build_export_configs(config: SyncConfig, batch: Batch, preset_url: str, stag
         if binding.size_log2 is not None:
             parameters.append({"filter": {"dataPaths": [name]},
                                "parameters": {"sizeLog2": binding.size_log2}})
-        selected = tiles
-        if available_tiles is not None and name in available_tiles:
-            available = set(available_tiles[name])
-            selected = available if tiles is WHOLE else tiles & available
+        available = set(available_tiles[name])
+        selected = available if tiles is WHOLE else tiles & available
         for udim, size in sorted(binding.tile_size_log2.items()):
             tile = udim_to_uv(udim)
-            if selected is None or tile in selected:
+            if tile in selected:
                 parameters.append({"filter": {"dataPaths": [name], "uvTiles": [list(tile)]},
                                    "parameters": {"sizeLog2": size}})
     if not entries:
@@ -191,122 +65,13 @@ def build_export_configs(config: SyncConfig, batch: Batch, preset_url: str, stag
 
 
 @dataclass
-class ValidationOutcome:
-    outcome: str
-    staged: dict[str, str] = field(default_factory=dict)
-    not_written: list[str] = field(default_factory=list)
-    unexpected: list[str] = field(default_factory=list)
-    error: str = ""
-
-
-def _stage_path(stage: Path, path) -> Path:
-    candidate = stage / path
-    resolved = candidate.resolve()
-    if (resolved == stage or not resolved.is_relative_to(stage)
-            or resolved.name == STAGE_MARKER or candidate.is_symlink()):
-        raise ValueError(f"output outside the staging area: {_basename(path)}")
-    return resolved
-
-
-def validate_stage_paths(stage_dir: str, textures: dict) -> None:
-    """Check Painter's planned paths before allowing it to write."""
-    stage = Path(stage_dir).resolve()
-    paths = set()
-    for outputs in textures.values():
-        for path in outputs:
-            resolved = _stage_path(stage, path)
-            key = str(resolved).casefold()
-            if key in paths:
-                raise ValueError(f"duplicate planned output: {_basename(path)}")
-            paths.add(key)
-
-
-def validate_binding_uniqueness(config, templates, available_tiles=None) -> None:
-    """Check final names across enabled bindings, including unchanged Tiles."""
-    items, errors = [], []
-    for name, binding in config.texture_sets.items():
-        if not binding.enabled:
-            continue
-        naming = binding.to_naming()
-        if available_tiles is not None and name in available_tiles:
-            udims = {uv_to_udim(u, v) for u, v in available_tiles[name]}
-        else:
-            udims = binding.tile_parts.keys() | binding.tile_size_log2.keys()
-        for udim in sorted(udims) or [None]:
-            emitted = {}
-            for index, template in enumerate(templates):
-                try:
-                    patterns = final_name_patterns(template, naming, udim)
-                    emitted[index] = source_name_patterns(template, name, udim)
-                except NamingError as exc:
-                    if str(exc) not in errors:
-                        errors.append(str(exc))
-                    continue
-                items.extend(((name, udim, template), pattern) for pattern in patterns)
-            # A file one preset exports must not also be matched by another preset at run time.
-            for first in emitted:
-                for second in emitted:
-                    if first == second:
-                        continue
-                    clash = next((p for p in emitted[first]
-                                  if pattern_matches_template(p, templates[second], name, udim)),
-                                 None)
-                    if clash is not None:
-                        errors.append(
-                            f"{name} Tile {udim}: {clash.describe()} can match the same exported "
-                            f"file: presets {templates[first]!r} and {templates[second]!r}")
-    reported = set()
-    for owner_a, pattern_a, owner_b, pattern_b in find_pattern_overlaps(items):
-        if (owner_a, owner_b) not in reported:
-            reported.add((owner_a, owner_b))
-            errors.append(f"{pattern_a.describe()} and {pattern_b.describe()} can produce the "
-                          f"same final name: produced by both {owner_a} and {owner_b}")
-    if errors:
-        raise NamingError("; ".join(errors))
-
-
-def validate_export_and_plan(config, templates, stage_dir, export_status, export_message,
-                             planned_textures, actual_textures, available_tiles=None) -> ValidationOutcome:
-    if export_status != "Success":
-        return ValidationOutcome("export_not_success", error=export_message or str(export_status))
-    stage = Path(stage_dir).resolve()
-    planned_names = {_basename(path) for paths in planned_textures.values() for path in paths}
-    actual_names = {_basename(path) for paths in actual_textures.values() for path in paths}
-    not_written = sorted(planned_names - actual_names)
-    unexpected = actual_names - planned_names
-    try:
-        validate_stage_paths(stage_dir, planned_textures)
-        grouped = {}
-        for key, paths in actual_textures.items():
-            name = key[0] if isinstance(key, tuple) else key
-            expected = {_stage_path(stage, path) for path in planned_textures.get(key, ())}
-            for path in paths:
-                resolved = _stage_path(stage, path)
-                if resolved not in expected or not resolved.is_file():
-                    unexpected.add(_basename(path))
-                grouped.setdefault(name, []).append(str(resolved))
-    except (OSError, ValueError, RuntimeError) as exc:
-        return ValidationOutcome("unexpected_outputs", not_written=not_written,
-                                 unexpected=sorted(unexpected), error=str(exc))
-    if unexpected:
-        names = sorted(unexpected)
-        return ValidationOutcome("unexpected_outputs", not_written=not_written,
-                                 unexpected=names, error=f"未确认的导出文件：{', '.join(names)}")
-    try:
-        validate_binding_uniqueness(config, templates, available_tiles)
-        namings = {name: spec.to_naming() for name, spec in config.texture_sets.items() if spec.enabled}
-        names = plan_names(grouped, templates, namings)
-    except NamingError as exc:
-        return ValidationOutcome("naming_error", not_written=not_written, error=str(exc))
-    return ValidationOutcome("ready", {name: path for path, name in names.items()}, not_written)
-
-
-@dataclass
 class _PublishCompletion:
     batch: Batch
     result: BatchResult
     elapsed_s: float
     cancelled: bool
+    validate_s: float
+    invalid: bool
 
 
 class PublishWorker:
@@ -320,11 +85,11 @@ class PublishWorker:
         self._thread: threading.Thread | None = None
         self._closed = False
 
-    def submit(self, batch: Batch, staged: dict[str, str]) -> None:
+    def submit(self, batch: Batch, staged: dict[str, str], expected_sizes) -> None:
         if self._closed or self._thread is not None:
             raise RuntimeError("publication worker is busy or closed")
         self._cancel = threading.Event()
-        self._thread = threading.Thread(target=self._run, args=(batch, staged, self._cancel),
+        self._thread = threading.Thread(target=self._run, args=(batch, staged, expected_sizes, self._cancel),
                                         name="StoUTextureSync publish", daemon=True)
         try:
             self._thread.start()
@@ -332,11 +97,15 @@ class PublishWorker:
             self._thread = None
             raise
 
-    def _run(self, batch: Batch, staged: dict[str, str], cancel: threading.Event) -> None:
+    def _run(self, batch: Batch, staged: dict[str, str], sizes, cancel: threading.Event) -> None:
         start = time.perf_counter()
+        checked = None
         try:
+            digests = validate_images(staged, sizes, lambda: not cancel.is_set())
+            checked = time.perf_counter()
             result = publish_batch(
-                batch.number, staged, self.config.target_dir, dedup=True,
+                batch.number, staged, self.config.target_dir, validated_shas=digests,
+                recovery=recovery_path(self.config, batch.project_id), full=batch.full,
                 is_current=lambda: not cancel.is_set(), wait_fn=cancel.wait,
                 lock=TargetLock(self.config.target_dir), retries=self.config.publish_retries,
                 delay=self.config.publish_retry_delay_s,
@@ -344,8 +113,9 @@ class PublishWorker:
             )
         except Exception as exc:
             result = BatchResult(batch.number, error=str(exc))
-        self._results.put(_PublishCompletion(batch, result, time.perf_counter() - start,
-                                             cancel.is_set()))
+        end = time.perf_counter()
+        self._results.put(_PublishCompletion(batch, result, end - (checked or end),
+                                             cancel.is_set(), (checked or end) - start, checked is None))
 
     def cancel(self) -> None:
         self._cancel.set()
@@ -368,19 +138,6 @@ class PublishWorker:
         return not self._thread.is_alive()
 
 
-class SyncLogWriter:
-    def __init__(self, path: str, sample_name: str = ""):
-        self.path = Path(path)
-        self.sample_name = sample_name
-
-    def write(self, kind: str, **fields) -> None:
-        record = _sanitize({"schema": "stou.sync.v1", "wall": time.time(),
-                            "kind": kind, "sample": self.sample_name, **fields})
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n")
-
-
 @dataclass
 class _BatchMetrics:
     first_change_wall: float | None
@@ -391,6 +148,7 @@ class _BatchMetrics:
     validate_s: float | None = None
     stall_ms: float | None = None
     not_written: list[str] = field(default_factory=list)
+    sizes: dict[str, tuple[int, int]] = field(default_factory=dict)
     publishing: bool = False
 
 
@@ -411,9 +169,10 @@ class SyncEngine:
         self._pending_first: float | None = None
         self._pending_last: float | None = None
         self._metrics: _BatchMetrics | None = None
+        self.last_result: BatchResult | None = None
 
     def _set_status(self, state: str, reason: str | None = None) -> None:
-        status = format_status(state, _sanitize(reason))
+        status = format_status(state, reason)
         if (state, status) != (self.state, self.status_text):
             self.state, self.status_text = state, status
             if self.on_status_changed is not None:
@@ -448,6 +207,9 @@ class SyncEngine:
         if not self._closed and self.scheduler.set_project(project_id):
             self.worker.cancel()
             self._pending_first = self._pending_last = None
+            if project_id and recovery_path(self.config, project_id).exists():
+                self.scheduler.requires_full_recovery = True
+                self.scheduler.paused_reason = "上次文件发布未完成"
             self._show_pending()
 
     def on_project_closed(self) -> None:
@@ -496,42 +258,38 @@ class SyncEngine:
             self._set_status("exporting")
         return batch
 
-    def submit_export_result(self, batch, *, preset_templates, stage_dir, export_status,
-                             export_message, planned_textures, actual_textures, list_s,
-                             export_s, stall_ms, start_wall, available_tiles=None) -> ValidationOutcome | None:
+    def submit_export_result(self, batch, *, plan, stage_dir, export_status, export_message,
+                             actual_textures, list_s, export_s, stall_ms, start_wall) -> ValidationOutcome | None:
         metrics = self._metrics
         if (self._closed or self.scheduler.running_batch() is not batch
                 or metrics is None or metrics.publishing):
             return None
         metrics.start_wall = start_wall
         metrics.list_s, metrics.export_s, metrics.stall_ms = list_s, export_s, stall_ms
+        metrics.sizes = {o.final_name: o.size for o in plan.values() if not o.optional}
         if not self.scheduler.is_current(batch):
             self._complete(batch, "stale_before_publish")
             return None
         start = time.perf_counter()
-        outcome = validate_export_and_plan(
-            self.config, preset_templates, stage_dir, export_status, export_message,
-            planned_textures, actual_textures, available_tiles)
+        outcome = validate_export(plan, stage_dir, export_status, export_message, actual_textures)
         metrics.validate_s = time.perf_counter() - start
         metrics.not_written = outcome.not_written
-        submission_error = None
-        if outcome.outcome == "ready" and outcome.staged:
+        state, error = outcome.outcome, outcome.error
+        if state == "ready":
+            metrics.sizes.update((o.final_name, o.size) for o in plan.values()
+                                 if o.optional and o.final_name in outcome.staged)
             try:
-                self.worker.submit(batch, outcome.staged)
+                self.worker.submit(batch, outcome.staged, metrics.sizes)
             except (OSError, RuntimeError) as exc:
-                submission_error = str(exc)
+                state, error = "failed", str(exc)
             else:
                 metrics.publishing = True
         submit_ms = (time.perf_counter() - start) * 1000
         metrics.stall_ms = round(max(stall_ms or 0, submit_ms), 3)
-        if outcome.outcome != "ready":
-            self._complete(batch, outcome.outcome, error=outcome.error)
-        elif submission_error is not None:
-            self._complete(batch, "failed", error=submission_error)
-        elif metrics.publishing:
+        if metrics.publishing:
             self._set_status("publishing")
         else:
-            self._complete(batch, "file_published")
+            self._complete(batch, state, error=error)
         return outcome
 
     def poll_publish_result(self) -> BatchResult | None:
@@ -539,7 +297,10 @@ class SyncEngine:
         if completion is None:
             return None
         batch, result = completion.batch, completion.result
-        state = result.state
+        self.last_result = result
+        if self._metrics is not None:
+            self._metrics.validate_s += completion.validate_s
+        state = "invalid_images" if completion.invalid else result.state
         # Cancellation cannot undo files that were already replaced.
         if state != "partial_publication" and (completion.cancelled or not self.scheduler.is_current(batch)):
             state = "stale_during_publish"
@@ -569,9 +330,16 @@ class SyncEngine:
             "target_locked": "目标目录被占用，请等待其他写入方释放目标目录",
             "export_not_success": "Painter 导出未成功，请检查预设和工程状态",
             "unexpected_outputs": "导出文件与计划不符，请检查预设",
+            "missing_outputs": "导出清单不完整",
+            "invalid_images": "暂存贴图校验失败",
             "naming_error": "文件命名或 Tile 映射无效，请修正配置",
         }.get(outcome, "文件发布失败，请检查目标目录和写入权限")
-        require_full = outcome == "partial_publication"
+        if failed:
+            failures = [f"{f.name}：{f.error}" for f in files if f.status == "failed"]
+            detail = "、".join(failures) or error
+            if detail:
+                reason = f"{reason}。{detail}"
+        require_full = outcome == "partial_publication" or bool(result and result.recovery_required)
         if failed and current and not batch.full and not require_full:
             self._restore_change_times(metrics)
         self.scheduler.finish(batch, failed=failed or stale, pause_reason=reason,
@@ -584,10 +352,9 @@ class SyncEngine:
             if self.scheduler.has_pending():
                 self._show_pending()
         if metrics is not None:
-            self._write_batch(batch, metrics, outcome, publish_s, files, published_wall, error,
-                              self.scheduler.paused_reason if self.scheduler.is_same_project(batch) else None)
+            self._write_batch(batch, metrics, outcome, publish_s, files, published_wall)
 
-    def _write_batch(self, batch, metrics, outcome, publish_s, files, published_wall, error, pause_reason):
+    def _write_batch(self, batch, metrics, outcome, publish_s, files, published_wall):
         scope = (dict.fromkeys(name for name, spec in self.config.texture_sets.items() if spec.enabled)
                  if batch.full else batch.scope)
         last = metrics.last_change_wall
@@ -595,17 +362,18 @@ class SyncEngine:
             self.log_writer.write(
                 "batch", batch=batch.number, generation=batch.generation, trigger=batch.trigger,
                 full=batch.full, scope={k: "whole" if v is WHOLE else sorted(v) for k, v in scope.items()},
-                outcome=outcome, first_change_wall=metrics.first_change_wall, last_change_wall=last,
+                outcome=outcome, expected_count=len(metrics.sizes),
+                first_change_wall=metrics.first_change_wall, last_change_wall=last,
                 start_wall=metrics.start_wall, published_wall=published_wall,
                 wait_after_last_change_s=metrics.start_wall - last if last is not None else None,
                 list_s=metrics.list_s, export_s=metrics.export_s, validate_s=metrics.validate_s,
                 publish_s=publish_s, sp_side_s=(published_wall or time.time()) - last if last is not None else None,
-                stall_ms=metrics.stall_ms, not_written=[_basename(name) for name in metrics.not_written],
-                files=[{"name": _basename(file.name), "status": file.status, "sha": file.sha,
-                        "attempts": file.attempts, "size_bytes": file.size_bytes, "error": file.error,
+                stall_ms=metrics.stall_ms, not_written=metrics.not_written,
+                files=[{"name": file.name, "status": file.status, "sha": file.sha,
+                        "attempts": file.attempts, "size_bytes": file.size_bytes,
+                        "width": metrics.sizes[file.name][0], "height": metrics.sizes[file.name][1],
                         "published_at": file.published_at if file.status == "published" else None}
                        for file in files],
-                pause_reason=pause_reason, error=error,
             )
         except (OSError, ValueError) as exc:
             self._set_status(self.state, f"无法写入诊断日志 ({type(exc).__name__})")

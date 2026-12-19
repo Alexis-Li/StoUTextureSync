@@ -171,14 +171,13 @@ class LockTest(unittest.TestCase):
             code = ("import sys,time; sys.path.insert(0, %r); from stou_m0.target_lock import TargetLock;"
                     "l=TargetLock(%r); l.acquire('child'); print('locked', flush=True); time.sleep(30)"
                     % (os.path.dirname(HERE), tmp))
-            child = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
-            try:
-                self.assertEqual(child.stdout.readline().strip(), "locked")
-                with self.assertRaises(LockBusy):
-                    TargetLock(tmp).acquire("parent")
-            finally:
-                child.kill()
-                child.wait()
+            with subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True) as child:
+                try:
+                    self.assertEqual(child.stdout.readline().strip(), "locked")
+                    with self.assertRaises(LockBusy):
+                        TargetLock(tmp).acquire("parent")
+                finally:
+                    child.kill()
             lock = TargetLock(tmp)  # killed holder: the OS released the lock
             lock.acquire("parent")
             lock.release()

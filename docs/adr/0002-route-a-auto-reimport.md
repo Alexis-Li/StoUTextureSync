@@ -12,8 +12,11 @@ ship without a separate UE component.
 The panel reports file publication. UE source associations, import results
 and viewport changes require separate verification. Full sync compares against
 the disk file, so it cannot force UE to reimport an unchanged source.
-Revisit directed reimport with a UE component (route B) if production evidence
-shows a blocker in background refresh, recovery or confirmation of results.
+The [plug-in measurements](../../tools/host/README.md) also found an import
+notification without a visible update. Keep route A for file delivery and
+existing assets. Reconsider a UE component (route B) if automatic recovery or
+confirmed background refresh becomes essential. A notification alone cannot
+establish that the viewport is current.
 
 ## Editor settings
 
@@ -21,9 +24,17 @@ shows a blocker in background refresh, recovery or confirmation of results.
   with a mount point and include `*.png`. UE rejected an unmapped absolute path.
 - Disable **Auto Create Assets**, **Auto Delete Assets** and **Prompt Before Action**.
 - Enable **Detect Changes On Startup** for edits made while UE is closed.
-- Start with **Import Threshold Time** at 1.0 s. The M0 runs found no reason
-  to change background CPU throttling.
+  Otherwise check the source association and reimport missed changes in UE.
+- Start with **Import Threshold Time** at 1.0 s. Try 0.3 s to reduce latency
+  in a directory of atomically replaced sources. This also affects other
+  imports, where a writer might still be updating a file.
+- Keep background CPU throttling for lower idle load. If the viewport lags,
+  bring UE to the foreground. Disabling throttling increased CPU use in the
+  test editor. A session-only frame cap reduced this cost but did not ensure
+  a five-second update. The plug-in leaves editor settings alone.
 
 Start Painter at 1K output, a 1.0 s idle wait and 500 ms `TextureStateEvent`
 throttling during real-time sync. The throttle is global. Restore the previous
-value when real-time sync stops or the plug-in closes.
+value when real-time sync stops or the plug-in closes, unless another tool
+has changed it. A 0.65 s wait did not consistently meet five seconds for
+12 changed maps. Keep output quality and scope independent of timing.
