@@ -57,7 +57,8 @@ For all other changes, use this process.
    before fixing it. Retest the failure and affected behavior. Add a regression
    check if a bug recurs or a fix is rejected. Revisit the design if fixes
    repeat or ownership changes. Never weaken checks to make a failure pass.
-   An independent recheck closes the finding.
+   An independent recheck closes the finding. Style preferences and suggestions
+   outside the agreed scope do not block delivery.
 5. Every merge requires a published independent review of the **exact latest
    head SHA**. Recheck the target and changes since review, including conflict
    resolutions. Reuse unaffected evidence. Review and retest affected behavior.
@@ -68,8 +69,9 @@ For all other changes, use this process.
    worktrees and local branches contained in the target. Preserve dirty or
    unmerged work and report pending cleanup.
 
-For both paths, commit, push, PR creation, merge, tracker edits, closure and
-deletion follow the task's authorization. Never rewrite shared history.
+Follow the task's authorization for commits, pushes, PRs, reviews, merges,
+tracker edits, closure and deletion. Continue authorized work across handoffs
+and in public repositories without asking again. Never rewrite shared history.
 
 ## Host acceptance
 
@@ -77,11 +79,15 @@ Use Painter 11.0 and the official Unreal Editor 5.7.4 for affected events,
 export, UI, lifecycle, publication timing and reimport. Verify the actual
 plug-in for product acceptance. Keep prototype results scoped to their probes.
 
-Record the tested commit or package, host builds, OS and relevant machine
-conditions, neutral sample and preset identifiers, Texture Sets, Tiles, sizes,
-steps, observations and gaps against each affected AC. Include counts, units
-and requested statistics. Separate file publication, UE reimport and viewport
-visibility. Distinguish new runs from reused evidence and explain reuse.
+Identify the tested build by its full commit SHA or the package's SHA-256
+digest. Mark each affected AC or probe as passed, failed or unverified.
+List untested hosts and scenarios.
+
+Record host builds, OS, relevant machine conditions, neutral sample and preset
+identifiers, Texture Sets, Tiles, sizes, reproducible steps and observations.
+Include counts, units and requested statistics. Separate file publication,
+UE reimport and viewport visibility. Identify new runs and explain why any
+reused evidence still applies.
 
 Keep required sanitized logs with their results. Keep reusable fixtures,
 measurements and reproduction instructions beside the relevant tests or
@@ -92,8 +98,9 @@ probes. Keep private assets and machine paths out of published material.
 - Use `gh` from this clone. Read the issue and all pages of comments before
   editing. Preserve user decisions. Correct stale text at its source and use
   comments for distinct decisions, findings or evidence.
-- Check the exact issue or comment ID, author and latest contents before
-  writing. Reconcile concurrent changes. Use UTF-8 body files and read the
+- One writer per issue combines contributions and publishes updates in sequence.
+  Before each write, verify the issue or comment ID and author, then reconcile
+  concurrent edits with the latest text. Use UTF-8 body files and read the
   saved text and links back. After a timeout, check before retrying.
 - On request or closure, consolidate duplicate text in place. Preserve useful
   evidence and incoming links. Verify replacements before removing any

@@ -33,14 +33,19 @@ See [DEC-01](../../docs/adr/0002-route-a-auto-reimport.md) for the chosen settin
   absent without its channel. The four Tiles had identical content per map,
   so these runs cannot verify part mapping or channel layout. Project copies
   shared a UUID. The focus retest covered scripted edits only.
+- The `export` probe recorded an empty file list for a missing Tile (`[[2, 1]]`).
+  The original logs showed that an unknown Texture Set raised an error before
+  writing. Painter messages were localized. Check status and file lists
+  instead of matching message text.
 
 ## Reproducing
 
-Use a fresh scratch directory, an empty Painter session and a disposable
-UE project. Scenarios close open projects and clear their working folders.
-The bench replaces source images and rewrites the test project's settings.
+Run each block as a unit from the repository root in PowerShell 7.3 or
+later. Painter and UE runs each create a fresh folder under `../.tmp/`.
+Start with an empty Painter session. Scenarios close open projects and
+clear their working folders. The UE bench replaces all PNGs in its source
+directory and rewrites the test project's settings.
 
-Run these examples from the repository root in PowerShell 7.3 or later.
 Replace the placeholders. The `body_udim` sample has Tiles 1001, 1002, 1011
 and 1012. `clothing_2ts` has two Texture Sets. The private preset used for
 the measurements is not bundled. Select an installed preset that exports
@@ -52,13 +57,18 @@ Start Painter with `--enable-remote-scripting`. The scenario runner sends
 commands through `painter_remote.py` and prints the resulting JSON lines.
 
 ```powershell
-$scratch = '<absolute scratch directory>'
-$preset = @{ preset_name = '<installed preset name>' } | ConvertTo-Json -Compress
-$runner = 'prototypes/m0/run_painter_scenario.py'
-python $runner identity --scratch "$scratch/painter"
-python $runner events --scratch "$scratch/painter" --kw '{"throttle_ms":500}' --log-name events_500
-python $runner export --scratch "$scratch/painter" --kw $preset
-python $runner heavy --scratch "$scratch/painter" --kw $preset
+& {
+  Set-StrictMode -Version 3
+  $ErrorActionPreference = 'Stop'
+  $runner = (Get-Item -LiteralPath 'prototypes/m0/run_painter_scenario.py').FullName
+  $preset = @{ preset_name = '<installed preset name>' } | ConvertTo-Json -Compress
+  $scratch = (New-Item -ItemType Directory -Path "../.tmp/stou-painter-$([guid]::NewGuid())").FullName
+  Write-Host $scratch
+  python $runner identity --scratch $scratch &&
+  python $runner events --scratch $scratch --kw '{"throttle_ms":500}' --log-name events_500 &&
+  python $runner export --scratch $scratch --kw $preset &&
+  python $runner heavy --scratch $scratch --kw $preset || Write-Error 'Painter probe failed'
+}
 ```
 
 ### Unreal Editor
@@ -67,15 +77,23 @@ The bench starts `ue_probe.py`, imports the twelve generated images into
 `/Game/StoU` on first use and restarts the editor between configurations.
 
 ```powershell
-python prototypes/m0/ue_make_sources.py "$scratch/ue_src"
-python prototypes/m0/ue_make_project.py "$scratch/ue_project" "$scratch/ue_src"
-$bench = @(
-  'prototypes/m0/ue_publish_bench.py', '--source', "$scratch/ue_src",
-  '--log', "$scratch/ue_probe.jsonl", '--commands', "$scratch/ue_cmd",
-  '--out', "$scratch/bench.jsonl", '--uproject', "$scratch/ue_project/StoUProbe.uproject",
-  '--ue-exe', '<UE5.7>/Engine/Binaries/Win64/UnrealEditor.exe'
-)
-python @bench --plan default
+& {
+  Set-StrictMode -Version 3
+  $ErrorActionPreference = 'Stop'
+  $editor = (Get-Item -LiteralPath '<UE5.7>/Engine/Binaries/Win64/UnrealEditor.exe').FullName
+  $bench = (Get-Item -LiteralPath 'prototypes/m0/ue_publish_bench.py').FullName
+  $id = [guid]::NewGuid()
+  $scratch = (New-Item -ItemType Directory -Path "../.tmp/stou-ue-$id").FullName
+  Write-Host "Run ID $id" $scratch
+  $options = @(
+    '--ue-exe', $editor, '--uproject', "$scratch/ue_project/StoUProbe.uproject",
+    '--source', "$scratch/ue_src", '--log', "$scratch/ue_probe.jsonl",
+    '--commands', "$scratch/ue_cmd", '--out', "$scratch/bench.jsonl"
+  )
+  python prototypes/m0/ue_make_sources.py "$scratch/ue_src" &&
+  python prototypes/m0/ue_make_project.py "$scratch/ue_project" "$scratch/ue_src" &&
+  python $bench @options --plan default || Write-Error 'UE probe failed'
+}
 ```
 
 Use `--plan quick` for a short run or `--plan offline` for startup detection.
@@ -84,16 +102,35 @@ samples the foreground process every 50 ms. Run it on an idle machine.
 
 ### Live loop
 
-Run `python @bench --plan serve --focus-log "$scratch/focus.jsonl"`.
-In a second shell set `$scratch` and `$runner` as above. Copy
-[example_live_config.json](example_live_config.json) to `$scratch/live.json`,
-fill in the preset and scratch paths, and set `target_dir` to the monitored
-`ue_src` directory. Use forward slashes or escaped backslashes in JSON paths.
+Start Painter with remote scripting. In the UE block replace `--plan default`
+with `--plan serve --focus-log "$scratch/focus.jsonl"`. Wait for `"ready": true`
+and leave it running. In a second terminal run the following block and paste
+the **Run ID** printed by that bench. It fills in the paths in
+[the configuration template](example_live_config.json) for this run.
 
 ```powershell
-$live = @{ config = "$scratch/live.json" } | ConvertTo-Json -Compress
-python $runner live --scratch "$scratch/painter" --kw $live
-New-Item -ItemType File -Path "$scratch/ue_cmd/stop_serve"
+& {
+  Set-StrictMode -Version 3
+  $ErrorActionPreference = 'Stop'
+  $id = [guid]::Parse((Read-Host 'UE run ID'))
+  $scratch = (Get-Item -LiteralPath "../.tmp/stou-ue-$id").FullName
+  foreach ($path in $scratch, "$scratch/ue_src", "$scratch/ue_cmd") {
+    $dir = Get-Item -LiteralPath $path
+    if (!$dir.PSIsContainer -or $dir.LinkType) { throw 'Invalid UE run folder' }
+  }
+  $config = Get-Content -Raw -LiteralPath 'prototypes/m0/example_live_config.json' | ConvertFrom-Json
+  $config.preset = '<installed preset name>'
+  $config.target_dir = "$scratch/ue_src"
+  $live = (New-Item -ItemType Directory -Path "$scratch/live").FullName
+  $config.stage_dir = "$live/stage"
+  $config.log = "$live/loop.jsonl"
+  $config | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath "$live/config.json" -Encoding utf8
+  $kw = @{ config = "$live/config.json" } | ConvertTo-Json -Compress
+  try {
+    python prototypes/m0/run_painter_scenario.py live --scratch $live --kw $kw ||
+      Write-Error 'Live probe failed'
+  } finally { New-Item -ItemType File -Path "$scratch/ue_cmd/stop_serve" }
+}
 ```
 
 The stop file ends the bench and closes its test editor. For a manual

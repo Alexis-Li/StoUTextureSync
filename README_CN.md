@@ -21,17 +21,30 @@ StoUTextureSync 将 Substance 3D Painter 导出的图片写到本地源贴图目
 
 1. 准备 Painter 测试工程、已安装的 PNG 导出预设和空的源贴图目录。
    按[开发说明](#开发)生成并解压测试包。
-2. 在用户主目录下创建 `.stou_texture_sync/m1a_config.json`，也可用环境变量
-   `STOU_TEXTURE_SYNC_CONFIG` 指定文件。按[最小示例](README.md#test-configuration)
+2. 在用户主目录下创建 `.stou_texture_sync/m1a_config.json`。若在启动 Painter 前设置了
+   `STOU_TEXTURE_SYNC_CONFIG`，插件优先读取它指定的文件。按[最小示例](README.md#test-configuration)
    填写唯一的预设名、用 `/` 分隔的绝对目录和实际 Texture Set 名。
-   在 Painter 里启用插件，修改配置后重新加载。若显示“未配置”，先核对文件位置和内容。
-3. 先用**完整同步**核对图片数量、内容、尺寸和命名，再将图片导入测试用 UE 工程或核对已有 Texture 的源文件关联。
+3. 首次写入前先[核对输出目录](#切换配置)，再用**完整同步**核对图片数量、内容、尺寸和命名。
+   将图片导入测试用 UE 工程或核对已有 Texture 的源文件关联。
    按[目录监控设置](docs/adr/0002-route-a-auto-reimport.md#editor-settings)配置 UE。
-4. 确认贴图与材质对应正确后再开启实时同步。切换工程前先停用插件并核对下一份配置。
+4. 确认贴图与材质对应正确后再开启实时同步。
 
-示例按服装的 Texture Set 输出。裸模在对应项中设置 `"mode": "body_part"`，
-用 `tile_parts` 将每个 Tile 编号映射到独立部位名。默认输出 1K，
-可用 `"size_log2": 11` 将某个 Texture Set 设为 2K，或用 `tile_size_log2` 按部位指定。
+预设中的输出名可用 `T_$textureSet_Albedo(_$colorSpace)(_$udim)`，只支持示例里的三个变量，
+含 `$mesh` 的模板会报错。裸模在对应 Texture Set 下设置 `"mode": "body_part"`，
+为每个 Tile 指定部位，例如 `"tile_parts": {"1001": "Face", "1002": "Body"}`。
+部位名忽略大小写后不能重名，只用英文字母和数字，首字符之后还可用 `_` 或 `-`。
+默认输出 1K，用 `"size_log2": 11` 将整个 Texture Set 设为 2K，或用 `tile_size_log2` 按部位指定。
+
+### 切换配置
+
+切换工程前先停用插件。新配置顶层保留 `"enabled": false`，避免一启用插件就自动同步。
+
+- **直接读取文件**时，核对所用配置里的 `target_dir`，再启用或重新加载插件。
+  若显示“未配置”，检查文件位置和内容。
+- **用脚本调用过 `load_config(path)`** 时，改完文件再重载插件仍会沿用旧配置。
+  启用前再次调用 `load_config(new_path)`，或重启 Painter 恢复直接读取文件。
+  插件启用后，通过插件模块的 `get_controller().config.target_dir` 读取实际目录，
+  确认是当前工程的测试目录才同步。
 
 ## 同步与恢复
 
@@ -39,9 +52,11 @@ StoUTextureSync 将 Substance 3D Painter 导出的图片写到本地源贴图目
 - **立即同步**只处理已记录的待同步变化，保持实时开关状态。
 - **完整同步**重新导出所有启用的绑定，只写入缺失或内容与磁盘不同的图片。
 
-“文件已发布”只表示有源图片写入，仍需核对整批文件和 UE 画面。若提示部分发布，
-先排除文件占用或写入错误，再执行完整同步，逐张核对后再继续绘制。
+“文件已发布”只表示有源图片写入，仍需核对整批文件和 UE 画面。
 若磁盘图片正确而 UE 仍显示旧内容，请检查源文件关联和监控设置，必要时在 UE 中手动重新导入。
+
+若提示“部分文件已发布”，先**关闭实时同步**，排除文件占用或写入错误，再执行完整同步。
+即使导出结果为空，插件也可能解除暂停。逐张确认图片齐全、内容正确后再开启实时同步。
 
 ## 开发
 

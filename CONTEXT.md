@@ -10,4 +10,4 @@
 | Full sync · 完整同步 | Re-export every enabled binding. Publish missing files and files whose content differs from disk. |
 | Sync batch | One request's outputs for a project and scheduling generation. Each file is replaced individually. |
 | File published · 文件已发布 | A source file has been replaced. UE import and viewport display are separate observations. |
-| Partial publication · 部分发布 | Some replacements succeeded and others failed. Automatic work pauses until a successful Full sync. |
+| Partial publication · 部分发布 | Some replacements succeeded and others failed. Automatic sync pauses. Verify the batch after [Full sync](README.md#sync-and-recovery) before resuming. |
