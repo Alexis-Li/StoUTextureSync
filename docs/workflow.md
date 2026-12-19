@@ -5,10 +5,12 @@
 | Question | Source |
 | --- | --- |
 | What is still required? | [Product issue #1](https://github.com/Alexis-Li/StoUTextureSync/issues/1) for scope, priorities and product decisions |
+| What comes first and why? | [Roadmap](roadmap.md) for sequencing, dependencies and how to choose between approaches |
 | What remains for this task? | Its issue body for acceptance, current status, blockers and next action. Link child issues for their progress. |
 | What was reviewed and tested? | The PR for the change, review and local checks. The owning issue for host acceptance and the integration result. |
 | What can I use? | [English](../README.md) and [Chinese](../README_CN.md) manuals for behavior, setup, limits and recovery |
-| What do terms and decisions mean? | [Glossary](../CONTEXT.md) and [architecture decisions](adr/) |
+| How does sync work? | [Architecture](architecture.md) for responsibilities and boundaries, [glossary](../CONTEXT.md) for terms, [decisions](adr/) for technical choices and their evidence |
+| How can I reproduce a result? | [Plug-in measurements](../tools/host/README.md) and [prototype probes](../prototypes/m0/README.md) for their respective samples and methods |
 | What ships? | [Changelog](../CHANGELOG.md) |
 
 Update the owning text in place with the change. Link to evidence where it

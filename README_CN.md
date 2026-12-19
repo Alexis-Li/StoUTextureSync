@@ -8,9 +8,12 @@ StoUTextureSync 将 Substance 3D Painter 导出的图片写到本地源贴图目
 ## 当前可用性
 
 **`0.0.0` 仅供测试，请使用工程副本和独立的源贴图目录。** 目前尚无正式发布版。
-Windows、Painter 11.0 和官方 Unreal Editor 5.7.4 的实机验收进度见
-[#11](https://github.com/Alexis-Li/StoUTextureSync/issues/11)，包括手绘板测试和从停笔到 UE 画面更新的五秒目标。
-[原型实验](prototypes/m0/README.md)使用合成样本。
+适用于 Windows、Painter 11.0 和官方 Unreal Editor 5.7.4。当前用 JSON 配置，
+面板提供三个同步控件和状态。大批量、2K 输出或 UE 在后台时，停笔到画面完整更新
+可能超过五秒。手绘板连续落笔体验仍待[实机验收](https://github.com/Alexis-Li/StoUTextureSync/issues/11)。
+
+[开发路线](docs/roadmap.md) · [同步架构](docs/architecture.md) ·
+[产品需求](https://github.com/Alexis-Li/StoUTextureSync/issues/1) · [首版验收](https://github.com/Alexis-Li/StoUTextureSync/issues/3)
 
 ## 试用配置
 
@@ -32,7 +35,18 @@ Windows、Painter 11.0 和官方 Unreal Editor 5.7.4 的实机验收进度见
 4. 确认工程和路径无误后，执行一次 `stou_texture_sync.bind_current_project()`。
    插件将工程标识和 `.spp` 路径写回 JSON，两者都匹配时才允许同步。
 5. 执行**完整同步**，对照预览检查图片。将图片导入测试用 UE 工程，或核对已有 Texture 的源文件关联。
-   配置[目录监控](docs/adr/0002-route-a-auto-reimport.md#editor-settings)，确认材质显示正确后再开启实时同步。
+   配置[目录监控](#ue-目录监控)，确认材质显示正确后再开启实时同步。
+
+### UE 目录监控
+
+在 UE 的 Auto Reimport 设置中开启 **Monitor Content Directories**。添加最终源图目录的
+绝对路径，指定挂载点，包含 `*.png`。暂存目录放在监控范围外。
+关闭 **Auto Create Assets**、**Auto Delete Assets** 和 **Prompt Before Action**。
+需要在 UE 关闭期间绘制时，开启 **Detect Changes On Startup**。
+
+**Import Threshold Time** 建议先用 1 秒。若源图目录独立、文件均写完后一次替换，
+可试 0.3 秒。这个设置也影响其他监控目录，若有软件直接写入大文件，UE 可能过早读取。
+建议保留后台节流以减少绘制时的资源占用。插件不会修改 UE 设置。
 
 ### 切换配置
 
@@ -66,12 +80,10 @@ Windows、Painter 11.0 和官方 Unreal Editor 5.7.4 的实机验收进度见
 此时需用**完整同步**恢复。部分文件已发布或发布中断后，先**关闭实时同步**，排除写入错误，再执行**完整同步**。
 空导出无法解除暂停。确认整批图片正确后再开启实时同步。插件不会自动删除旧的源图片。
 
-“文件已发布”只表示有源图片写入。请切回 UE 核对画面，后台节流可能让视口在重新导入后仍显示旧内容。
-若磁盘图片正确而 UE 漏掉更新，请检查源文件关联和监控设置，再手动重新导入。
-完整同步会跳过内容相同的文件。若常在 UE 关闭时绘制，请开启 **Detect Changes On Startup**。
-
-默认输出 1K，停笔后等待 1 秒。实测单部位通常比 12 张同时变化快。
-大批量、2K 输出或 UE 后台运行时，画面更新可能超过 5 秒。可按需调整[监听与后台设置](docs/adr/0002-route-a-auto-reimport.md#editor-settings)。
+实时同步默认将 Painter 的贴图事件间隔设为 500 毫秒，收到最后一次修改事件后再等 1 秒。
+“文件已发布”只表示有源图片写入。后台节流可能让视口在重新导入后仍显示旧内容。
+请切回 UE 核对画面。若磁盘图片正确而 UE 漏掉更新，检查源文件关联和监控设置，
+再手动重新导入。完整同步会跳过内容相同的文件。
 
 ## 开发
 
@@ -79,5 +91,5 @@ Windows、Painter 11.0 和官方 Unreal Editor 5.7.4 的实机验收进度见
 在仓库根目录运行 `python tools/package_sp.py`，将 `dist/` 下测试包中的
 `stou_texture_sync/` 文件夹解压到 `<Documents>/Adobe/Adobe Substance 3D Painter/python/plugins/`。
 
-[首版范围](https://github.com/Alexis-Li/StoUTextureSync/issues/3) ·
-[术语](CONTEXT.md) · [双宿主验证](tools/host/README.md) · [开发与发布](docs/workflow.md) · [GPL-3.0-only](LICENSE)
+[术语](CONTEXT.md) · [双宿主验证](tools/host/README.md) · [原型实验](prototypes/m0/README.md) ·
+[开发与发布](docs/workflow.md) · [GPL-3.0-only](LICENSE)

@@ -8,7 +8,7 @@
 python tools/summarize_sync_logs.py --sync-log tools/host/measurements/sync.jsonl --ue-log tools/host/measurements/observations.jsonl --strict-sanitize --markdown
 ```
 
-均为 0.0.0 测试包，使用同一验收预设、500 ms 事件间隔。样本编号标识测试条件。验收结论见 [#11](https://github.com/Alexis-Li/StoUTextureSync/issues/11)。
+均为 0.0.0 测试包，使用同一验收预设、500 ms 事件间隔。样本编号标识测试条件。见[分组结果](https://github.com/Alexis-Li/StoUTextureSync/issues/11#issuecomment-7152653778)和[开发路线](../../docs/roadmap.md)。
 
 | 样本 | 同步批次及条件 |
 | --- | --- |
@@ -26,7 +26,25 @@ python tools/summarize_sync_logs.py --sync-log tools/host/measurements/sync.json
 | s011 | `44ae35fb020c83d37806961932b42980728681efd1886b4bd28a8453a1597630` |
 | s012 | `c8bd9f6c675376260db3b839adeda25db958a6a23155fc00ff9421c0fa56d582` |
 
-- [资源采样](measurements/resources.csv)按组记录双宿主空闲时的累计进程 CPU 秒数、进程专用内存和系统计数。CPU 占比取累计秒数差除以时间差（秒）和逻辑处理器数。`fps_cap=0` 表示未额外限帧。其他工作也会影响整机内存、页面读入和显存。
+[资源采样](measurements/resources.csv)按组记录双宿主空闲时的累计进程 CPU 秒数、进程专用内存和系统计数。CPU 占比取累计秒数差除以时间差（秒）和逻辑处理器数。`fps_cap=0` 表示未额外限帧。其他工作也会影响整机内存、页面读入和显存。
+
+### 分段计时
+
+用[同步记录](measurements/sync.jsonl)和[观测](measurements/observations.jsonl)复算时，先按上表分组。
+对照[汇总工具](../summarize_sync_logs.py)核实同一批的修改结束、全部已写文件的版本和独立画面。
+以下各段逐批计算后分别取中位数，不能直接用不同列的中位数相减或相加。
+
+| 区间 | 计算方式（秒） |
+| --- | --- |
+| 导出前等待 | `start_wall - edit_end.wall`，以 `last_change_wall` 区分等事件和等空闲 |
+| Painter 导出 | `export_s`，包括 Painter 生成暂存图片 |
+| 批内其余处理 | `published_wall - start_wall - export_s`，含清单、校验、调度和写入，截止最后一次替换 |
+| 发布至可见 | `viewport.wall - published_wall`，以最后一个匹配版本的重导入通知区分两段 |
+| 总耗时 | `viewport.wall - edit_end.wall`，对应 `edit_to_viewport_s` |
+
+文件可能在整批写完前已被 UE 发现。通知后的时间也包含画面采样间隔。
+完整同步、无写入、失败和缺少画面对照的批次单列。界面停顿看 `stall_ms` 和空闲基线，
+手绘板连续性由使用者判断。
 
 ## 新建实验
 
@@ -146,7 +164,7 @@ Invoke-StouPython @trial --variant a --out "$run/test-a" --reference "$run/ref-a
 Invoke-StouPython tools/summarize_sync_logs.py --sync-log "$run/stage/sync_log_v2.jsonl" --ue-log "$run/test-a/events.jsonl" --strict-sanitize
 ```
 
-核对 `changed` 实际张数。用 `--color-only` 只改颜色，或 `--burst --seconds 16` 每隔约 140 ms 交替改动 21 次，核对只产生一批。只有 `edit_to_viewport_s` 可以对照五秒目标，缺失就记未验证。`edit_to_reimport_s` 只到通知。汇总按批次看，本例只传入 A 的观测。空闲基线单独在 Painter 执行 `t.idle().measure_idle_baseline(10)` 并静置十秒。手绘板连续性由用户判断。
+核对 `changed` 实际张数。用 `--color-only` 只改颜色，或 `--burst --seconds 16` 每隔约 140 ms 交替改动 21 次，核对只产生一批。本例只传入 A 的观测，按[分段计时](#分段计时)判读。空闲基线单独在 Painter 执行 `t.idle().measure_idle_baseline(10)` 并静置十秒。
 
 面板与恢复可在同一副本核对。关闭实时后修改填充层，等显示待同步，点击立即同步。用另一个 Python 进程持有 `plugins.stou_texture_sync.target_lock.TargetLock` 的 `src` 目录锁时再同步，确认无文件变化。释放后按提示重试。另用只读句柄保持一张变化的 PNG 打开，阻止 Windows 替换它，核对部分发布、重载后仍暂停、释放后完整同步只补缺失或不同的文件。保存副本保留开关，真正另存为后旧绑定必须停止写入。
 
