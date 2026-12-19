@@ -14,9 +14,11 @@ and viewport changes require separate verification. Full sync compares against
 the disk file, so it cannot force UE to reimport an unchanged source.
 The [plug-in measurements](https://github.com/Alexis-Li/StoUTextureSync/issues/11#issuecomment-7152653778)
 include an import notification without a visible update. Only a viewport
-comparison establishes the visual result. If route A blocks acceptance,
-compare targeted reimport on the same assets before deciding whether to
-add a UE component (route B). The [roadmap](../roadmap.md) defines the comparison.
+comparison establishes the visual result. Keep route A as the delivery baseline.
+The [UE comparison](https://github.com/Alexis-Li/StoUTextureSync/issues/19)
+isolates viewport refresh from import scheduling on the same assets. Evaluate
+the smallest intervention that meets acceptance before committing to a UE
+component (route B). See the [roadmap](../roadmap.md) for adoption criteria.
 
 ## Editor settings
 

@@ -46,6 +46,18 @@ python tools/summarize_sync_logs.py --sync-log tools/host/measurements/sync.json
 完整同步、无写入、失败和缺少画面对照的批次单列。界面停顿看 `stall_ms` 和空闲基线，
 手绘板连续性由使用者判断。
 
+## 两端对照的复现入口
+
+共同条件和联合验收见 [#11](https://github.com/Alexis-Li/StoUTextureSync/issues/11)。
+下列入口是已有工具，候选方案仍需验证。
+
+- [Painter #18](https://github.com/Alexis-Li/StoUTextureSync/issues/18) 用
+  [填充层修改](painter_trial.py)和[批次采集](run_trial.py)建立基线。
+  `--color-only` 只改变输入。实际导出几张看清单，不能据此认定只导出一张。
+- [UE #19](https://github.com/Alexis-Li/StoUTextureSync/issues/19) 用
+  [观测工具](ue_observer.py)的 `reimport` 命令调用 `manual_reimport`，分别核对资产版本与独立画面。
+  该入口逐张发起请求，不能据此认定批量提速。主动刷新是独立试验条件。
+
 ## 新建实验
 
 在 Windows 新开一个 PowerShell 5.1 或更高版本的终端，从仓库根目录分段执行。用装有 Pillow 的系统 Python 3.10+。Painter 11.0 用内置 Python。准备已安装的实际项目预设和已保存的正式样本。先确认 Painter 未运行、60041 端口空闲。每个样本和尺寸新建一轮，勿复用旧目录。
@@ -137,7 +149,10 @@ function Read-StouEvent($kind) {
 }
 ```
 
-等 `ue.jsonl` 出现 `observer_ready` 后逐条操作。检查监听已开、自动创建和删除已关。后台节流可能让 UE 已导入但不刷新视口，先在实验进程关闭并核实。关卡生成后应有 `phase=boards` 且 `bound=true`。等着色器编译完成，检查全部板面、左上角和右下角的色标，以及新报告逐图 `source_match=True`。
+等 `ue.jsonl` 出现 `observer_ready` 后逐条操作。以下示例复现关闭后台节流的原生监听组。
+日常对照组将 `throttle_cpu_when_not_foreground` 设为 `$true` 并核实。
+原生组检查监听已开、自动创建和删除已关。定向组须在隔离工程排除同范围监听后单独测量。
+关卡生成后应有 `phase=boards` 且 `bound=true`。等着色器编译完成，检查全部板面、左上角和右下角的色标，以及新报告逐图 `source_match=True`。
 
 ```powershell
 (Read-StouEvent observer_ready).settings
