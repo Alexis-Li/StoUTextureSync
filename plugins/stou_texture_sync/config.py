@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
@@ -10,6 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .naming import NamingError, TextureSetNaming
+from .sync_log import checked_log_path
 
 DEFAULT_DEBOUNCE_S = 1.0
 DEFAULT_THROTTLE_MS = 500
@@ -58,10 +60,12 @@ class SyncConfig:
     publish_retries: int = DEFAULT_PUBLISH_RETRIES
     publish_retry_delay_s: float = DEFAULT_PUBLISH_RETRY_DELAY_S
     texture_sets: dict[str, TextureSetConfig] = field(default_factory=dict)
+    project_uuid: str | None = None
+    project_path: str | None = None
 
     def __post_init__(self):
         if not self.log_path:
-            self.log_path = str(Path(self.stage_dir) / "sync_log.jsonl")
+            self.log_path = str(Path(self.stage_dir) / "sync_log_v2.jsonl")
 
 
 def _object(value, field_name: str) -> dict:
@@ -118,6 +122,20 @@ def _path(value, field_name: str) -> Path:
         raise ConfigError(f"Cannot resolve {field_name}: {exc}") from exc
 
 
+def project_file(path: str) -> Path:
+    candidate = Path(_string(path, "project_path"))
+    if not candidate.is_absolute() or candidate.suffix.lower() != ".spp":
+        raise ConfigError("project_path must be an absolute .spp path")
+    return _path(path, "project_path")
+
+
+def project_config_path(project_uuid: str, project_path: str | Path) -> Path:
+    """A copy or Save As can retain the original project's UUID."""
+    key = _string(project_uuid, "project_uuid") + "\0" + os.path.normcase(project_file(str(project_path)))
+    filename = hashlib.sha256(key.encode("utf-8")).hexdigest() + ".json"
+    return Path.home() / ".stou_texture_sync" / "projects" / filename
+
+
 def parse_config(data: dict) -> SyncConfig:
     data = _object(data, "config")
     preset = _string(data.get("preset"), "preset")
@@ -128,9 +146,19 @@ def parse_config(data: dict) -> SyncConfig:
     stage = _path(data.get("stage_dir", DEFAULT_STAGE_DIR), "stage_dir")
     if stage.is_relative_to(target) or target.is_relative_to(stage):
         raise ConfigError("stage_dir and target_dir must be separate directory trees")
-    log = _path(data.get("log_path", data.get("log", str(stage / "sync_log.jsonl"))), "log_path")
+    raw_log = data.get("log_path", data.get("log", str(stage / "sync_log_v2.jsonl")))
+    try:
+        log = checked_log_path(_string(raw_log, "log_path"))
+    except OSError as exc:
+        raise ConfigError(f"Invalid log_path: {exc}") from exc
     if log == stage or log.is_relative_to(target):
         raise ConfigError("log_path must be a file outside target_dir")
+    project_uuid, project_path = data.get("project_uuid"), data.get("project_path")
+    if project_uuid is not None or project_path is not None:
+        project_uuid = _string(project_uuid, "project_uuid")
+        project_path = str(project_file(project_path))
+        if log == Path(project_path):
+            raise ConfigError("log_path cannot be the Painter project")
     throttle = data.get("throttle_ms", DEFAULT_THROTTLE_MS)
     if throttle is not None:
         throttle = _integer(throttle, "throttle_ms", MIN_THROTTLE_MS)
@@ -168,16 +196,52 @@ def parse_config(data: dict) -> SyncConfig:
         publish_retry_delay_s=_seconds(data.get("publish_retry_delay_s", DEFAULT_PUBLISH_RETRY_DELAY_S),
                                        "publish_retry_delay_s"),
         texture_sets=texture_sets,
+        project_uuid=project_uuid, project_path=project_path,
     )
 
 
-def load_config(path: str | Path) -> SyncConfig:
+def _read_settings(path: str | Path) -> dict:
     try:
         with Path(path).expanduser().open(encoding="utf-8-sig") as handle:
-            data = json.load(handle)
+            return _object(json.load(handle), "config")
     except (OSError, UnicodeError, ValueError, RuntimeError) as exc:
         raise ConfigError(f"Cannot read sync configuration: {exc}") from exc
-    return parse_config(data)
+
+
+def load_config(path: str | Path) -> SyncConfig:
+    return parse_config(_read_settings(path))
+
+
+def save_config(path: str | Path, data: dict) -> SyncConfig:
+    """Validate first and atomically replace only a settings file."""
+    parsed = parse_config(data)
+    path = Path(path).expanduser()
+    if path.suffix.lower() != ".json" or path.is_symlink() or path.resolve() == Path(parsed.log_path):
+        raise ConfigError("Choose a separate .json configuration file")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False)
+    temp = Path(handle.name)
+    try:
+        with handle:
+            json.dump(data, handle, ensure_ascii=False, indent=2, allow_nan=False)
+            handle.write("\n")
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+    return parsed
+
+
+def bind_project(path: Path, config: SyncConfig, project_uuid: str, project_path: Path) -> SyncConfig:
+    """Bind an explicitly selected configuration without changing unrelated settings."""
+    data = _read_settings(path)
+    if parse_config(data) != config:
+        raise ConfigError("配置文件已更改，请重新加载后核对")
+    if config.project_uuid is not None:
+        if config.project_uuid != project_uuid or Path(config.project_path) != project_path:
+            raise ConfigError("配置已绑定其他工程，请新建配置或明确选择沿用绑定")
+        return config
+    data.update(project_uuid=project_uuid, project_path=str(project_path), enabled=False)
+    return save_config(path, data)
 
 
 def discover_config_path() -> Path | None:

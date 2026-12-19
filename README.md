@@ -8,25 +8,16 @@ assets. You handle the first import and material connections.
 
 ## Availability
 
-**For isolated testing only. No release is available.** Version `0.0.0`
-includes the [merged sync loop](https://github.com/Alexis-Li/StoUTextureSync/pull/14),
-a local JSON configuration, three sync controls and a status line. Configuration
-editing, output previews, project isolation and restoration are pending.
-
-The targets are Windows, Painter 11.0 and the official Unreal Editor 5.7.4.
-[Prototype measurements](prototypes/m0/README.md) used synthetic samples.
-[Plug-in acceptance](https://github.com/Alexis-Li/StoUTextureSync/issues/11)
-and the five-second goal from the last edit to a visible UE update remain unverified.
-
-**Use a dedicated test directory and project copies.** Switching projects can
-reuse the previous destination and real-time setting. Default naming may change
-filename prefixes. Missing or damaged images can still yield a success status.
-Keep production source directories separate.
+**Test build `0.0.0` only. Use project copies and a separate source directory.**
+There is no release yet. [Issue #11](https://github.com/Alexis-Li/StoUTextureSync/issues/11)
+tracks acceptance on Windows, Painter 11.0 and the official Unreal Editor 5.7.4,
+including pen tablet tests and the five-second goal from the last stroke to a
+visible UE update. [Prototype measurements](prototypes/m0/README.md) used synthetic samples.
 
 ## Test configuration
 
-1. Prepare a Painter test project, an installed PNG export preset and an empty
-   source directory. [Build and extract the test archive](#development).
+1. [Build and extract the test archive](#development). Save a Painter project
+   copy as an `.spp` file. Prepare an installed PNG preset and an empty test directory.
 2. Create `.stou_texture_sync/m1a_config.json` under your home directory.
    If set before Painter starts, `STOU_TEXTURE_SYNC_CONFIG` selects a different
    file. Use a unique preset name, an absolute test path with forward slashes
@@ -36,51 +27,80 @@ Keep production source directories separate.
    {
      "preset": "<installed preset name>",
      "target_dir": "<absolute test directory>",
-     "enabled": false,
      "texture_sets": { "Coat": {} }
    }
    ```
 
-3. [Check the destination](#changing-configurations) before the first write.
-   Run **Full sync** and inspect the file count, images, dimensions and names.
-   Import into a test UE project or check existing Texture source associations.
-   Configure [directory monitoring](docs/adr/0002-route-a-auto-reimport.md#editor-settings).
-4. Verify the materials before enabling real-time sync.
+3. Enable the plug-in. If the panel reports a file error, fix it and reload.
+   In Painter's Python console, check the JSON path, destination and planned
+   output names and sizes before binding.
 
-Use output names like `T_$textureSet_Albedo(_$colorSpace)(_$udim)` in the preset.
-Only the three variables shown are supported. Templates with `$mesh` fail.
-For a body, set `"mode": "body_part"` in its Texture Set entry and map every
-Tile, e.g. `"tile_parts": {"1001": "Face", "1002": "Body"}`. Use unique names
-regardless of case. Use English letters and digits, with `_` or `-` allowed
-after the first character. Output defaults to 1K. Set `"size_log2": 11` for
-a 2K Texture Set or use `tile_size_log2` for individual Tiles.
+   ```python
+   import stou_texture_sync
+   controller = stou_texture_sync.get_controller()
+   print(controller.config_path, controller.config.target_dir)
+   print([(item.final_name, item.size) for item in controller.preview().values()])
+   ```
+
+4. Confirm the project and paths, then run `stou_texture_sync.bind_current_project()`
+   once. This saves the project ID and `.spp` path in the JSON. Both must match to sync.
+5. Run **Full sync** and check the images against the preview. Import them
+   into a test UE project or check existing Texture source associations.
+   Set up [directory monitoring](docs/adr/0002-route-a-auto-reimport.md#editor-settings)
+   and verify the materials before enabling real-time sync.
 
 ### Changing configurations
 
-Disable the plug-in before switching projects. Keep the top-level
-`"enabled": false` setting so you can check the destination before syncing.
+For another project or a **Save As** copy, select its own JSON or create a
+fresh one with a separate destination and bind it. Reload after editing.
+`stou_texture_sync.load_config(path)` selects a file explicitly. Reloads
+reread that path until you select another file or restart Painter. Repeat
+step 3 after changing configurations.
 
-- **File loading.** Check `target_dir` in the selected file, then enable or
-  reload the plug-in. If it says “未配置” (unconfigured), check the file and path.
-- **Scripts.** After a script calls `load_config(path)`, reloading the plug-in
-  reuses the previous settings even if the file changed. Call `load_config(new_path)`
-  again before enabling the plug-in or restart Painter to resume file loading.
-  With the plug-in active, check `get_controller().config.target_dir` on the
-  plug-in module. Sync only if it matches this project's test directory.
+The log defaults to `sync_log_v2.jsonl` in the staging directory. Keep any custom
+`log_path` outside `target_dir`. Use a new, dedicated `.jsonl` file or an existing
+StoUTextureSync v2 log. The writer rejects older logs, links and asset files.
+
+### Output rules
+
+- Use a preset template like `T_$textureSet_Albedo(_$colorSpace)(_$udim)`.
+  Only these three variables are supported. The default keeps the prefix and
+  strips the Tile suffix. Set `"strip_tile_suffix": false` to keep Tile numbers
+  when names would collide.
+- For a body, set `"mode": "body_part"` in the Texture Set and map every Tile,
+  e.g. `"tile_parts": {"1001": "Face", "1002": "Body"}`. Names must be unique
+  ignoring case. Use English letters and digits. After the first character,
+  `_` and `-` are also allowed.
+- Use non-interlaced 8- or 16-bit PNGs in grayscale, grayscale with alpha, RGB
+  or RGBA. The plug-in checks image integrity and dimensions before writing.
+  The long edge defaults to 1K and tops out at 2K. Use `"size_log2": 11` for
+  a 2K Texture Set or `tile_size_log2` for individual Tiles.
+- Painter may omit a listed output only when its sole input is a missing
+  Emissive channel or a missing baked ID map. The preset's input connections
+  determine this. A name like `ARM` grants no exception.
 
 ## Sync and recovery
 
-- **实时同步** (Real-time sync) runs after drawing becomes idle. It defaults to off.
+- **实时同步** (Real-time sync) runs after drawing becomes idle. Saving a backup
+  keeps it on. Turn it on manually after reopening a project or reloading the plug-in.
 - **立即同步** (Immediate sync) processes pending changes and leaves the switch as it is.
 - **完整同步** (Full sync) re-exports all enabled bindings and writes missing or different files.
 
-“文件已发布” (File published) confirms a source file write. Check the batch
-and UE viewport separately. If UE still shows an old image, check the source
-association and monitoring settings, then reimport manually in UE if needed.
+Retry a failed batch with **Immediate sync** when the panel offers it.
+Switching off real-time sync clears pending edits, so recovery then requires **Full sync**.
+After a partial or interrupted publication, **turn off real-time sync**, fix
+any write error and run **Full sync**. An empty export cannot clear the pause.
+Check the batch before resuming. The plug-in never deletes obsolete source images.
 
-If you see “部分文件已发布” (partial publication), **turn off real-time sync**,
-resolve any file lock or write error and run Full sync. An empty export can
-clear the pause. Verify every expected image before turning real-time sync back on.
+“文件已发布” (File published) confirms a source file write. Switch back to UE
+to check the viewport. Background throttling can delay a visible update even
+after reimport. If the source is correct but UE missed the change, check the
+association and monitoring settings and reimport manually. Full sync skips
+unchanged files. Enable **Detect Changes On Startup** for offline edits.
+
+Default output is 1K with a 1 s idle wait. A single body part can update much
+faster than a batch of 12 maps. Large batches, 2K output and background
+viewports can exceed the five-second target. See [timing and settings](docs/adr/0002-route-a-auto-reimport.md#editor-settings).
 
 ## Development
 
@@ -89,7 +109,6 @@ Clone this repository independently. Use Python 3.10 or newer and the
 at the repository root. Extract the `stou_texture_sync/` folder from the
 test archive in `dist/` into
 `<Documents>/Adobe/Adobe Substance 3D Painter/python/plugins/`.
-Installation from the archive, reload and removal await verification.
 
 [First release scope](https://github.com/Alexis-Li/StoUTextureSync/issues/3) ·
-[Glossary](CONTEXT.md) · [Development and release](docs/workflow.md) · [GPL-3.0-only](LICENSE)
+[Glossary](CONTEXT.md) · [Host checks](tools/host/README.md) · [Development and release](docs/workflow.md) · [GPL-3.0-only](LICENSE)

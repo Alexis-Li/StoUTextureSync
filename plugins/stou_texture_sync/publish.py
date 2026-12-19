@@ -44,28 +44,37 @@ class BatchResult:
     files: list[FileResult] = field(default_factory=list)
     target_locked: bool = False
     error: str = ""
+    recovery_required: bool = False
 
     @property
     def state(self) -> str:
         if self.target_locked:
             return "target_locked"
-        if not self.error and all(file.status != "failed" for file in self.files):
+        if (self.files and not self.error
+                and all(file.status in ("published", "skipped_same") for file in self.files)):
             return "file_published"
         if any(file.status == "published" for file in self.files):
             return "partial_publication"
         return "failed"
 
 
-def prepare_stage_dir(stage_root: str) -> str:
-    """Reset the owned current staging directory, or refuse an unmarked one."""
-    current = Path(stage_root).resolve() / "current"
+def clear_stage_dir(stage_root: str) -> Path:
+    """Remove only the marked export, never its siblings or a redirected directory."""
+    current = Path(stage_root).absolute() / "current"
     marker = current / STAGE_MARKER
+    if current.resolve() != current:
+        raise RuntimeError("Refusing to clear a redirected staging directory")
     if current.exists() or current.is_symlink():
-        if current.resolve() != current or marker.is_symlink() or not marker.is_file():
+        if marker.is_symlink() or not marker.is_file():
             raise RuntimeError("Refusing to clear an unowned staging directory")
         shutil.rmtree(current)
+    return current
+
+
+def prepare_stage_dir(stage_root: str) -> str:
+    current = clear_stage_dir(stage_root)
     current.mkdir(parents=True)
-    marker.touch(exist_ok=False)
+    (current / STAGE_MARKER).touch(exist_ok=False)
     return str(current)
 
 
@@ -76,7 +85,7 @@ def _target_path(target, target_dir) -> Path:
         raise ValueError("reserved target file name")
     resolved = target.resolve()
     if target.is_symlink() or (target_dir is not None
-                              and resolved.parent != Path(target_dir).resolve()):
+                              and resolved.parent != Path(target_dir).absolute()):
         raise ValueError("target must be a file directly inside target_dir")
     return resolved
 
@@ -94,23 +103,35 @@ def publish_file(staged, target, *, target_dir=None, retries=5, delay=0.2,
     try:
         target = _target_path(target, target_dir)
         temp_path = target.with_name(f".{target.name}.{os.getpid()}.{threading.get_ident()}{TEMP_SUFFIX}")
-        digest = hashlib.sha256() if staged_sha is None else None
-        result.sha = staged_sha or ""
+        digest = hashlib.sha256()
         with open(staged, "rb") as src, temp_path.open("xb") as dst:
+            owned = os.fstat(dst.fileno())
             temp = temp_path
             for chunk in iter(lambda: src.read(CHUNK_SIZE), b""):
+                if not current():
+                    result.error = STALE_ERROR
+                    return result
                 dst.write(chunk)
                 result.size_bytes += len(chunk)
-                if digest is not None:
-                    digest.update(chunk)
+                digest.update(chunk)
+            result.sha = digest.hexdigest()
+            if staged_sha is not None and result.sha != staged_sha:
+                result.error = "staged file changed after validation"
+                return result
             dst.flush()
             os.fsync(dst.fileno())
         for attempt in range(1, retries + 1):
-            if not current():
-                result.error = STALE_ERROR
-                break
-            result.attempts = attempt
             try:
+                # While waiting for a reader the directory or our temp may have changed.
+                _target_path(target, target_dir)
+                if (not os.path.samestat(owned, temp.lstat())
+                        or (attempt > 1 and sha256(temp) != result.sha)):
+                    result.error = "temporary file changed before replacement"
+                    break
+                if not current():
+                    result.error = STALE_ERROR
+                    break
+                result.attempts = attempt
                 replace(str(temp), str(target))
             except PermissionError as exc:
                 result.error = f"replace: {exc}"
@@ -125,39 +146,71 @@ def publish_file(staged, target, *, target_dir=None, retries=5, delay=0.2,
                 result.error = ""
                 result.published_at = time.time()
                 break
-        if digest is not None:
-            result.sha = digest.hexdigest()
     except (OSError, ValueError, RuntimeError) as exc:
         result.error = str(exc)
     finally:
         if temp is not None:
             try:
-                temp.unlink(missing_ok=True)
+                if os.path.samestat(owned, temp.lstat()):
+                    temp.unlink()
+            except FileNotFoundError:
+                pass
             except OSError as exc:
                 result.error = f"{result.error}; temp cleanup: {exc}"
     return result
 
 
+def recovery_path(config, project_id) -> Path:
+    """A copied project can have the same UUID. Keep failure state local to this binding."""
+    key = str(project_id) + "\0" + os.path.normcase(config.project_path or "")
+    token = hashlib.sha256(key.encode("utf-8")).hexdigest()
+    return Path(config.target_dir) / f".stou-{token}.incomplete"
+
+
 def publish_batch(batch, staged, target_dir, *, dedup=True, is_current=lambda: True,
-                  lock=None, lock_owner=None, **kwargs) -> BatchResult:
+                  lock=None, lock_owner=None, validated_shas=None, recovery=None, full=False,
+                  **kwargs) -> BatchResult:
     """Publish final basenames under one writer lock."""
     result = BatchResult(batch)
+    try:
+        if validated_shas is not None and validated_shas.keys() != staged.keys():
+            raise ValueError("validated files do not match the publication plan")
+        if len({name.casefold() for name in staged}) != len(staged):
+            raise ValueError("duplicate publication target")
+        for name in staged:
+            validate_basename(name)
+            target = _target_path(Path(target_dir) / name, target_dir)
+            if target.exists() and not target.is_file():
+                raise ValueError(f"target is not a file: {name}")
+    except (OSError, ValueError, RuntimeError) as exc:
+        return BatchResult(batch, error=str(exc))
     if lock is not None:
         try:
             lock.acquire(lock_owner or f"batch-{batch}")
         except LockBusy as exc:
             return BatchResult(batch, target_locked=True, error=str(exc))
     try:
+        # Opening a project, a reload or a process exit must not forget a partial batch.
+        # The target lock serializes the marker and file changes from different writers.
+        if recovery is not None:
+            previous = recovery.exists()
+            if previous and not full:
+                return BatchResult(batch, error="上次发布未完成", recovery_required=True)
+            if previous:
+                if recovery.is_symlink() or not recovery.is_file() or recovery.stat().st_size:
+                    return BatchResult(batch, error="无法确认恢复标记", recovery_required=True)
+            else:
+                recovery.touch(exist_ok=False)
+            marker = recovery.lstat()
         for name in sorted(staged):
             if not is_current():
                 result.files.append(FileResult(name, "failed", error=STALE_ERROR))
                 continue
             try:
-                validate_basename(name)
                 target = _target_path(Path(target_dir) / name, target_dir)
                 source = staged[name]
                 size = os.path.getsize(source)
-                staged_sha = sha256(source)
+                staged_sha = validated_shas[name] if validated_shas is not None else sha256(source)
                 try:
                     same = dedup and target.is_file() and sha256(str(target)) == staged_sha
                 except OSError:
@@ -170,6 +223,19 @@ def publish_batch(batch, staged, target_dir, *, dedup=True, is_current=lambda: T
             except (OSError, ValueError, RuntimeError) as exc:
                 file = FileResult(name, "failed", error=str(exc))
             result.files.append(file)
+        if recovery is not None:
+            complete = result.state == "file_published" and is_current()
+            untouched = not previous and not any(f.status == "published" for f in result.files)
+            if complete or untouched:
+                try:
+                    if not os.path.samestat(marker, recovery.lstat()):
+                        raise OSError("恢复标记已改变")
+                    recovery.unlink()
+                except OSError as exc:
+                    result.error = str(exc)
+                    result.recovery_required = True
+            else:
+                result.recovery_required = True
     finally:
         if lock is not None:
             try:

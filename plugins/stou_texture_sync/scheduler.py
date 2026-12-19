@@ -54,6 +54,9 @@ class Scheduler:
             return False
         if not enabled:
             self.auto_generation += 1
+            # Clearing the failed scope leaves no safe subset for a manual retry.
+            if self.paused_reason is not None:
+                self.requires_full_recovery = True
             self._pending.clear()
             self._last_change = None
             self._full_requested = self._immediate_requested = False
@@ -80,7 +83,6 @@ class Scheduler:
             return False, "没有可同步的工程"
         if self.requires_full_recovery:
             return False, "请先执行完整同步以恢复"
-        self.paused_reason = None
         if not self._pending:
             return False, "没有待同步的更改"
         self._immediate_requested = True

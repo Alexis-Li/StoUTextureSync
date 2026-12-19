@@ -7,63 +7,77 @@ StoUTextureSync 将 Substance 3D Painter 导出的图片写到本地源贴图目
 
 ## 当前可用性
 
-**仅供隔离测试，尚无正式发布版。** `0.0.0` 已合入[最小同步功能](https://github.com/Alexis-Li/StoUTextureSync/pull/14)，
-包括本地 JSON 配置、三个同步控件和状态显示。配置编辑、文件预览、多工程隔离和重开恢复仍待完成。
-
-目标环境为 Windows、Painter 11.0 和官方 Unreal Editor 5.7.4。
-[原型实验](prototypes/m0/README.md)使用合成样本。当前插件尚未完成[实机验收](https://github.com/Alexis-Li/StoUTextureSync/issues/11)，
-从停笔到 UE 画面更新的五秒目标也待验证。
-
-**请用工程副本和独立的测试目录。** 切换工程可能沿用原来的输出目录和实时开关。
-普通命名可能改写文件前缀，缺图或坏图也可能被当作成功。请勿指向正式源贴图目录。
+**`0.0.0` 仅供测试，请使用工程副本和独立的源贴图目录。** 目前尚无正式发布版。
+Windows、Painter 11.0 和官方 Unreal Editor 5.7.4 的实机验收进度见
+[#11](https://github.com/Alexis-Li/StoUTextureSync/issues/11)，包括手绘板测试和从停笔到 UE 画面更新的五秒目标。
+[原型实验](prototypes/m0/README.md)使用合成样本。
 
 ## 试用配置
 
-1. 准备 Painter 测试工程、已安装的 PNG 导出预设和空的源贴图目录。
-   按[开发说明](#开发)生成并解压测试包。
+1. 按[开发说明](#开发)生成并解压测试包。将 Painter 工程副本保存为 `.spp`，
+   准备已安装的 PNG 导出预设和空的测试目录。
 2. 在用户主目录下创建 `.stou_texture_sync/m1a_config.json`。若在启动 Painter 前设置了
    `STOU_TEXTURE_SYNC_CONFIG`，插件优先读取它指定的文件。按[最小示例](README.md#test-configuration)
    填写唯一的预设名、用 `/` 分隔的绝对目录和实际 Texture Set 名。
-3. 首次写入前先[核对输出目录](#切换配置)，再用**完整同步**核对图片数量、内容、尺寸和命名。
-   将图片导入测试用 UE 工程或核对已有 Texture 的源文件关联。
-   按[目录监控设置](docs/adr/0002-route-a-auto-reimport.md#editor-settings)配置 UE。
-4. 确认贴图与材质对应正确后再开启实时同步。
+3. 启用插件。若面板提示文件错误，请修正后重载。
+   在 Painter 的 Python 控制台运行以下命令，核对配置文件、输出目录、预计文件名和尺寸。
 
-预设中的输出名可用 `T_$textureSet_Albedo(_$colorSpace)(_$udim)`，只支持示例里的三个变量，
-含 `$mesh` 的模板会报错。裸模在对应 Texture Set 下设置 `"mode": "body_part"`，
-为每个 Tile 指定部位，例如 `"tile_parts": {"1001": "Face", "1002": "Body"}`。
-部位名忽略大小写后不能重名，只用英文字母和数字，首字符之后还可用 `_` 或 `-`。
-默认输出 1K，用 `"size_log2": 11` 将整个 Texture Set 设为 2K，或用 `tile_size_log2` 按部位指定。
+   ```python
+   import stou_texture_sync
+   controller = stou_texture_sync.get_controller()
+   print(controller.config_path, controller.config.target_dir)
+   print([(item.final_name, item.size) for item in controller.preview().values()])
+   ```
+
+4. 确认工程和路径无误后，执行一次 `stou_texture_sync.bind_current_project()`。
+   插件将工程标识和 `.spp` 路径写回 JSON，两者都匹配时才允许同步。
+5. 执行**完整同步**，对照预览检查图片。将图片导入测试用 UE 工程，或核对已有 Texture 的源文件关联。
+   配置[目录监控](docs/adr/0002-route-a-auto-reimport.md#editor-settings)，确认材质显示正确后再开启实时同步。
 
 ### 切换配置
 
-切换工程前先停用插件。新配置顶层保留 `"enabled": false`，避免一启用插件就自动同步。
+切换工程或**另存为**后，选择对应的 JSON，或新建一份配置，指定独立目录后绑定。
+编辑文件后重载插件。用 `stou_texture_sync.load_config(path)` 指定文件后，插件只记住路径，
+每次重载都会重读该文件，直到另选文件或重启 Painter。换配置后按第 3 步重新核对。
 
-- **直接读取文件**时，核对所用配置里的 `target_dir`，再启用或重新加载插件。
-  若显示“未配置”，检查文件位置和内容。
-- **用脚本调用过 `load_config(path)`** 时，改完文件再重载插件仍会沿用旧配置。
-  启用前再次调用 `load_config(new_path)`，或重启 Painter 恢复直接读取文件。
-  插件启用后，通过插件模块的 `get_controller().config.target_dir` 读取实际目录，
-  确认是当前工程的测试目录才同步。
+日志默认写入暂存目录的 `sync_log_v2.jsonl`。如需指定 `log_path`，请在 `target_dir` 之外
+新建独立的 `.jsonl` 日志，或沿用已有的 StoUTextureSync v2 日志。插件拒绝向旧版日志、链接和资产文件追加内容。
+
+### 输出规则
+
+- 预设模板可用 `T_$textureSet_Albedo(_$colorSpace)(_$udim)`，只支持示例中的三个变量。
+  默认保留前缀、去掉 Tile 尾号。若因此重名，可设 `"strip_tile_suffix": false` 保留尾号。
+- 裸模在对应 Texture Set 下设置 `"mode": "body_part"`，为每个 Tile 指定部位，
+  例如 `"tile_parts": {"1001": "Face", "1002": "Body"}`。部位名忽略大小写后不能重名，
+  只用英文字母和数字，首字符之后还可用 `_` 或 `-`。
+- 使用 8 位或 16 位非隔行 PNG，支持灰度、带透明通道的灰度、RGB 和 RGBA。
+  写入前会校验图片完整性和尺寸。长边默认 1K，最高 2K。用 `"size_log2": 11` 将整个 Texture Set
+  设为 2K，或用 `tile_size_log2` 按 Tile 指定。
+- 只有纯自发光（Emissive）图或纯烘焙 ID 图在确认缺少对应输入时才允许缺省。
+  插件按预设中的通道连接判断，文件名含 `ARM` 也不会自动跳过。
 
 ## 同步与恢复
 
-- **实时同步**在绘制停下后自动处理变化，配置中默认关闭。
+- **实时同步**在绘制停下后自动处理变化。保存备份时保留开关，重开工程或重载插件后需手动开启。
 - **立即同步**只处理已记录的待同步变化，保持实时开关状态。
 - **完整同步**重新导出所有启用的绑定，只写入缺失或内容与磁盘不同的图片。
 
-“文件已发布”只表示有源图片写入，仍需核对整批文件和 UE 画面。
-若磁盘图片正确而 UE 仍显示旧内容，请检查源文件关联和监控设置，必要时在 UE 中手动重新导入。
+失败后若仍保留待处理的变化，按面板提示用**立即同步**重试。关闭实时同步会清空原待处理范围，
+此时需用**完整同步**恢复。部分文件已发布或发布中断后，先**关闭实时同步**，排除写入错误，再执行**完整同步**。
+空导出无法解除暂停。确认整批图片正确后再开启实时同步。插件不会自动删除旧的源图片。
 
-若提示“部分文件已发布”，先**关闭实时同步**，排除文件占用或写入错误，再执行完整同步。
-即使导出结果为空，插件也可能解除暂停。逐张确认图片齐全、内容正确后再开启实时同步。
+“文件已发布”只表示有源图片写入。请切回 UE 核对画面，后台节流可能让视口在重新导入后仍显示旧内容。
+若磁盘图片正确而 UE 漏掉更新，请检查源文件关联和监控设置，再手动重新导入。
+完整同步会跳过内容相同的文件。若常在 UE 关闭时绘制，请开启 **Detect Changes On Startup**。
+
+默认输出 1K，停笔后等待 1 秒。实测单部位通常比 12 张同时变化快。
+大批量、2K 输出或 UE 后台运行时，画面更新可能超过 5 秒。可按需调整[监听与后台设置](docs/adr/0002-route-a-auto-reimport.md#editor-settings)。
 
 ## 开发
 
 可独立克隆本仓库。使用 Python 3.10 或更高版本，按[项目规则](AGENTS.md#verification)选择检查。
 在仓库根目录运行 `python tools/package_sp.py`，将 `dist/` 下测试包中的
 `stou_texture_sync/` 文件夹解压到 `<Documents>/Adobe/Adobe Substance 3D Painter/python/plugins/`。
-从压缩包安装、重载和卸载仍待验证。
 
 [首版范围](https://github.com/Alexis-Li/StoUTextureSync/issues/3) ·
-[术语](CONTEXT.md) · [开发与发布](docs/workflow.md) · [GPL-3.0-only](LICENSE)
+[术语](CONTEXT.md) · [双宿主验证](tools/host/README.md) · [开发与发布](docs/workflow.md) · [GPL-3.0-only](LICENSE)
